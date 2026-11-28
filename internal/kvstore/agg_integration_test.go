@@ -73,26 +73,26 @@ func totals(t *testing.T, db *DB, host, period string, f Filter) Counts {
 	return c
 }
 
-func dim(t *testing.T, db *DB, host, tag, period string, f Filter) map[string]Counts {
+func series(t *testing.T, db *DB, host string, step Step, period string, filter Filter) []TimePoint {
 	t.Helper()
 
-	m, err := db.Dim(host, tag, period, f)
+	points, err := db.Series(host, step, period, filter)
 	if err != nil {
-		t.Fatalf("Dim(%q, %q, %q, %+v): %v", host, tag, period, f, err)
+		t.Fatalf("Series(%q, %q, %q, %+v): %v", host, stepTags[step], period, filter, err)
 	}
 
-	return m
+	return points
 }
 
-func series(t *testing.T, db *DB, host, tag, period string, f Filter) []TimePoint {
+func breakdown(t *testing.T, db *DB, host string, dimension Dimension, period string, filter Filter) map[string]Counts {
 	t.Helper()
 
-	s, err := db.Series(host, tag, period, f)
+	byValue, err := db.Breakdown(host, dimension, period, filter)
 	if err != nil {
-		t.Fatalf("Series(%q, %q, %q, %+v): %v", host, tag, period, f, err)
+		t.Fatalf("Breakdown(%q, %q, %q, %+v): %v", host, dimensionTags[dimension], period, filter, err)
 	}
 
-	return s
+	return byValue
 }
 
 // Stores a raw value under key in a bucket.
@@ -112,8 +112,8 @@ func withVisits(c Counts, v int64) Counts {
 	return c
 }
 
-// Totals, Series and Dim read what a flush stored: a host's counters over a year, a month or a day, its days or hours
-// in date order, and a month's values of each dimension. An empty host reads as (none).
+// Totals, Series and Breakdown read what a flush stored: a host's counters over a year, a month or a day, its days or
+// hours in date order, and a month's values of each dimension. An empty host reads as (none).
 func TestReads(t *testing.T) {
 	db := openStore(t)
 	referred := page("a.example", "/", 200, 10, at(1, 10))
@@ -153,7 +153,7 @@ func TestReads(t *testing.T) {
 		{at(2, 0).Format("20060102"), pageCounts(1, 20)},
 		{at(1, 0).AddDate(0, 1, 0).Format("20060102"), pageCounts(1, 7)},
 	}
-	if got := series(t, db, "a.example", tagDay, "2000", Filter{}); !reflect.DeepEqual(got, wantDays) {
+	if got := series(t, db, "a.example", Days, "2000", Filter{}); !reflect.DeepEqual(got, wantDays) {
 		t.Errorf("day series = %+v, want %+v", got, wantDays)
 	}
 
@@ -161,24 +161,24 @@ func TestReads(t *testing.T) {
 		{at(1, 10).Format("2006010215"), pageCounts(2, 20)},
 		{at(1, 11).Format("2006010215"), Counts{Hits: 1}},
 	}
-	if got := series(t, db, "a.example", tagHour, "2000-01-01", Filter{}); !reflect.DeepEqual(got, wantHours) {
+	if got := series(t, db, "a.example", Hours, "2000-01-01", Filter{}); !reflect.DeepEqual(got, wantHours) {
 		t.Errorf("hour series = %+v, want %+v", got, wantHours)
 	}
 
 	for _, tc := range []struct {
-		tag  string
-		want map[string]Counts
+		dimension Dimension
+		want      map[string]Counts
 	}{
-		{tagURL, map[string]Counts{"/": pageCounts(2, 20), "/logo.png": {Hits: 1}, "/blog": pageCounts(1, 20)}},
-		{tagStat, map[string]Counts{"200": pageCounts(3, 40), "304": {Hits: 1}}},
-		{tagRef, map[string]Counts{"https://r.example/": pageCounts(1, 10)}},
-		{tagCli, map[string]Counts{
+		{ClientKinds, map[string]Counts{
 			"desktop": {HitBandwidth: 30, Hits: 3, PageBandwidth: 30, Pages: 2},
 			"mobile":  pageCounts(1, 10),
 		}},
+		{Referrers, map[string]Counts{"https://r.example/": pageCounts(1, 10)}},
+		{StatusCodes, map[string]Counts{"200": pageCounts(3, 40), "304": {Hits: 1}}},
+		{URLs, map[string]Counts{"/": pageCounts(2, 20), "/logo.png": {Hits: 1}, "/blog": pageCounts(1, 20)}},
 	} {
-		if got := dim(t, db, "a.example", tc.tag, "2000-01", Filter{}); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("Dim(%q, January) = %+v, want %+v", tc.tag, got, tc.want)
+		if got := breakdown(t, db, "a.example", tc.dimension, "2000-01", Filter{}); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Breakdown(%q, January) = %+v, want %+v", dimensionTags[tc.dimension], got, tc.want)
 		}
 	}
 }
@@ -220,7 +220,7 @@ func TestFilters(t *testing.T) {
 		{Filter{Audience: AllAudiences, Kind: PageKind, Status: AllStatuses}, []string{day1}},
 	} {
 		var got []string
-		for _, p := range series(t, db, "h", tagDay, "2000", tc.f) {
+		for _, p := range series(t, db, "h", Days, "2000", tc.f) {
 			got = append(got, p.At)
 		}
 
@@ -233,8 +233,8 @@ func TestFilters(t *testing.T) {
 		f    Filter
 		want int
 	}{{Filter{}, 2}, {Filter{Kind: PageKind}, 1}, {Filter{Kind: FileKind}, 1}, {bots, 1}, {all, 3}} {
-		if got := dim(t, db, "h", tagURL, "2000", tc.f); len(got) != tc.want {
-			t.Errorf("Dim(%+v) = %+v, want %d values", tc.f, got, tc.want)
+		if got := breakdown(t, db, "h", URLs, "2000", tc.f); len(got) != tc.want {
+			t.Errorf("Breakdown(%+v) = %+v, want %d values", tc.f, got, tc.want)
 		}
 	}
 }
@@ -248,11 +248,11 @@ func TestNothingCounted(t *testing.T) {
 		t.Errorf("Hosts = %+v, %v; want none", got, err)
 	}
 
-	if got := dim(t, db, "h", tagURL, "2000", Filter{}); len(got) != 0 {
-		t.Errorf("Dim = %+v, want no value", got)
+	if got := breakdown(t, db, "h", URLs, "2000", Filter{}); len(got) != 0 {
+		t.Errorf("Breakdown = %+v, want no value", got)
 	}
 
-	if got := series(t, db, "h", tagDay, "2000", Filter{}); len(got) != 0 {
+	if got := series(t, db, "h", Days, "2000", Filter{}); len(got) != 0 {
 		t.Errorf("Series = %+v, want no bucket", got)
 	}
 }
@@ -263,18 +263,18 @@ func TestBytesOnly(t *testing.T) {
 	flush(t, db, page("h", "/v.mp4", 206, 5, at(1, 0)))
 
 	want := map[string]Counts{"/v.mp4": {HitBandwidth: 5}}
-	if got := dim(t, db, "h", tagURL, "2000", Filter{}); !reflect.DeepEqual(got, want) {
-		t.Errorf("Dim = %+v, want %+v", got, want)
+	if got := breakdown(t, db, "h", URLs, "2000", Filter{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Breakdown = %+v, want %+v", got, want)
 	}
 
 	wantDays := []TimePoint{{at(1, 0).Format("20060102"), Counts{HitBandwidth: 5}}}
-	if got := series(t, db, "h", tagDay, "2000", Filter{}); !reflect.DeepEqual(got, wantDays) {
+	if got := series(t, db, "h", Days, "2000", Filter{}); !reflect.DeepEqual(got, wantDays) {
 		t.Errorf("Series = %+v, want %+v", got, wantDays)
 	}
 }
 
 // A year merges its months and a day reads its month.
-func TestDimPeriods(t *testing.T) {
+func TestBreakdownPeriods(t *testing.T) {
 	db := openStore(t)
 	flush(t, db,
 		page("h", "/", 200, 1, at(1, 0)),
@@ -288,20 +288,20 @@ func TestDimPeriods(t *testing.T) {
 		at(20, 0).Format("2006-01-02"): 1,
 		at(1, 0).AddDate(0, 1, 0).Format("2006-01"): 0,
 	} {
-		if got := dim(t, db, "h", tagURL, period, Filter{})["/"].Hits; got != hits {
-			t.Errorf("Dim(%q) hits of / = %d, want %d", period, got, hits)
+		if got := breakdown(t, db, "h", URLs, period, Filter{})["/"].Hits; got != hits {
+			t.Errorf("Breakdown(%q) hits of / = %d, want %d", period, got, hits)
 		}
 	}
 }
 
-// A year's Dim reads its months in one read transaction.
-func TestDimOneTransaction(t *testing.T) {
+// A year's Breakdown reads its months in one read transaction.
+func TestBreakdownOneTransaction(t *testing.T) {
 	db := openStore(t)
 	before := db.file.Stats().TxN
-	dim(t, db, "h", tagURL, "2000", Filter{})
+	breakdown(t, db, "h", URLs, "2000", Filter{})
 
 	if got := db.file.Stats().TxN - before; got != 1 {
-		t.Errorf("a year's Dim started %d read transactions, want 1", got)
+		t.Errorf("a year's Breakdown started %d read transactions, want 1", got)
 	}
 }
 
@@ -321,12 +321,12 @@ func TestHosts(t *testing.T) {
 			t.Errorf("Totals of %.20q (%d bytes): %d hits, want %d", host, len(host), got, hits)
 		}
 
-		if got := dim(t, db, host, tagURL, "2000", Filter{})["/"].Hits; got != hits {
-			t.Errorf("Dim of %.20q (%d bytes): %d hits of /, want %d", host, len(host), got, hits)
+		if got := breakdown(t, db, host, URLs, "2000", Filter{})["/"].Hits; got != hits {
+			t.Errorf("Breakdown of %.20q (%d bytes): %d hits of /, want %d", host, len(host), got, hits)
 		}
 
 		var got int64
-		for _, p := range series(t, db, host, tagDay, "2000", Filter{}) {
+		for _, p := range series(t, db, host, Days, "2000", Filter{}) {
 			got += p.Hits
 		}
 
@@ -477,12 +477,12 @@ func TestCorruptValue(t *testing.T) {
 		t.Errorf("Totals: err = %v, want errBadValue", err)
 	}
 
-	if _, err := db.Series("bad", tagDay, "2000", Filter{}); !errors.Is(err, errBadValue) {
+	if _, err := db.Series("bad", Days, "2000", Filter{}); !errors.Is(err, errBadValue) {
 		t.Errorf("Series: err = %v, want errBadValue", err)
 	}
 
-	if _, err := db.Dim("bad", tagURL, "2000", Filter{}); !errors.Is(err, errBadValue) {
-		t.Errorf("Dim: err = %v, want errBadValue", err)
+	if _, err := db.Breakdown("bad", URLs, "2000", Filter{}); !errors.Is(err, errBadValue) {
+		t.Errorf("Breakdown: err = %v, want errBadValue", err)
 	}
 
 	b := db.NewBatch(DefaultOptions())

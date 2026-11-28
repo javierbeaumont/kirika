@@ -1418,9 +1418,9 @@ func TestNoUserAgent(t *testing.T) {
 
 	read(t, newReader(t, db, path, logparse.ParseNCSA, options))
 
-	kinds, err := db.Dim("h", "c", "2000", kvstore.Filter{}) // c: the client kind
+	kinds, err := db.Breakdown("h", kvstore.ClientKinds, "2000", kvstore.Filter{})
 	if err != nil {
-		t.Fatalf("Dim: %v", err)
+		t.Fatalf("Breakdown: %v", err)
 	}
 
 	if len(kinds) != 1 || kinds[uaclass.Unknown].Hits != 2 {

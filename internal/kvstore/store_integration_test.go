@@ -343,12 +343,12 @@ func TestClosedStore(t *testing.T) {
 			return err
 		},
 		"Series": func() error {
-			_, err := db.Series("h", tagDay, "2000", Filter{})
+			_, err := db.Series("h", Days, "2000", Filter{})
 
 			return err
 		},
-		"Dim": func() error {
-			_, err := db.Dim("h", tagURL, "2000", Filter{})
+		"Breakdown": func() error {
+			_, err := db.Breakdown("h", URLs, "2000", Filter{})
 
 			return err
 		},

@@ -723,12 +723,12 @@ func TestBadPeriod(t *testing.T) {
 		t.Errorf("Totals(%q): err = %v, want errBadPeriod", period, err)
 	}
 
-	if _, err := db.Series("h", tagDay, period, Filter{}); !errors.Is(err, errBadPeriod) {
+	if _, err := db.Series("h", Days, period, Filter{}); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Series(%q): err = %v, want errBadPeriod", period, err)
 	}
 
-	if _, err := db.Dim("h", tagURL, period, Filter{}); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Dim(%q): err = %v, want errBadPeriod", period, err)
+	if _, err := db.Breakdown("h", URLs, period, Filter{}); !errors.Is(err, errBadPeriod) {
+		t.Errorf("Breakdown(%q): err = %v, want errBadPeriod", period, err)
 	}
 }
 
@@ -740,11 +740,33 @@ func TestBadFilter(t *testing.T) {
 		t.Errorf("Totals: err = %v, want errBadFilter", err)
 	}
 
-	if _, err := db.Series("h", tagDay, "2000", bad); !errors.Is(err, errBadFilter) {
+	if _, err := db.Series("h", Days, "2000", bad); !errors.Is(err, errBadFilter) {
 		t.Errorf("Series: err = %v, want errBadFilter", err)
 	}
 
-	if _, err := db.Dim("h", tagURL, "2000", bad); !errors.Is(err, errBadFilter) {
-		t.Errorf("Dim: err = %v, want errBadFilter", err)
+	if _, err := db.Breakdown("h", URLs, "2000", bad); !errors.Is(err, errBadFilter) {
+		t.Errorf("Breakdown: err = %v, want errBadFilter", err)
+	}
+}
+
+// Series refuses an unknown step, the zero value included.
+func TestBadStep(t *testing.T) {
+	db := &DB{}
+
+	for _, step := range []Step{0, math.MaxUint8} {
+		if _, err := db.Series("h", step, "2000", Filter{}); !errors.Is(err, errBadStep) {
+			t.Errorf("Series with step %d: err = %v, want errBadStep", step, err)
+		}
+	}
+}
+
+// Breakdown refuses an unknown dimension, the zero value included.
+func TestBadDimension(t *testing.T) {
+	db := &DB{}
+
+	for _, dimension := range []Dimension{0, math.MaxUint8} {
+		if _, err := db.Breakdown("h", dimension, "2000", Filter{}); !errors.Is(err, errBadDimension) {
+			t.Errorf("Breakdown with dimension %d: err = %v, want errBadDimension", dimension, err)
+		}
 	}
 }

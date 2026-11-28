@@ -55,9 +55,46 @@ const (
 	tagExit  = "x" // path
 )
 
+// Step is the span of each bucket of a time series.
+type Step uint8
+
+// Steps.
+const (
+	Days Step = iota + 1
+	Hours
+)
+
+// Dimension is a monthly breakdown of counters per value.
+type Dimension uint8
+
+// Dimensions.
+const (
+	ClientKinds Dimension = iota + 1
+	Entries
+	Exits
+	Referrers
+	StatusCodes
+	URLs
+)
+
+// The key tag of each step and dimension.
 var (
-	errBadKey    = errors.New("kvstore: corrupt key")
-	errBadPeriod = errors.New("kvstore: invalid period, want YYYY, YYYY-MM or YYYY-MM-DD")
+	dimensionTags = map[Dimension]string{
+		ClientKinds: tagCli,
+		Entries:     tagEntry,
+		Exits:       tagExit,
+		Referrers:   tagRef,
+		StatusCodes: tagStat,
+		URLs:        tagURL,
+	}
+	stepTags = map[Step]string{Days: tagDay, Hours: tagHour}
+)
+
+var (
+	errBadDimension = errors.New("kvstore: unknown dimension")
+	errBadKey       = errors.New("kvstore: corrupt key")
+	errBadPeriod    = errors.New("kvstore: invalid period, want YYYY, YYYY-MM or YYYY-MM-DD")
+	errBadStep      = errors.New("kvstore: unknown series step")
 )
 
 // DefaultVisitTimeout is the longest gap between two pages of one visit, unless told otherwise. It is AWStats'
@@ -464,28 +501,38 @@ func (db *DB) Totals(host, period string, f Filter) (Counts, error) {
 	return sum, err
 }
 
-// Series returns a host's tagHour or tagDay series over a period, in date order. A bucket that counts nothing under f
-// is left out.
-func (db *DB) Series(host, tag, period string, f Filter) ([]TimePoint, error) {
-	date, err := checked(period, f)
+// Series returns a host's counters per step over a period, in date order. A bucket that counts nothing under filter is
+// left out; an unknown step is an error.
+func (db *DB) Series(host string, step Step, period string, filter Filter) ([]TimePoint, error) {
+	tag, ok := stepTags[step]
+	if !ok {
+		return nil, fmt.Errorf("%w: %d", errBadStep, step)
+	}
+
+	date, err := checked(period, filter)
 	if err != nil {
 		return nil, err
 	}
 
-	var out []TimePoint
+	var points []TimePoint
 
-	err = db.scan(f, func(rest []byte, counts Counts) {
-		out = append(out, TimePoint{At: date + string(rest), Counts: counts})
+	err = db.scan(filter, func(rest []byte, counts Counts) {
+		points = append(points, TimePoint{At: date + string(rest), Counts: counts})
 	}, timeKey(tag, hostKey(host), date))
 
-	return out, err
+	return points, err
 }
 
-// Dim returns a host's counters per value of a dimension tag over a period. Dimensions are kept per month, so a day
-// reads its whole month. A year reads its months in one transaction, so a flush shows in all of them or in none. A
-// value that counts nothing under f is left out.
-func (db *DB) Dim(host, tag, period string, f Filter) (map[string]Counts, error) {
-	date, err := checked(period, f)
+// Breakdown returns a host's counters per value of a dimension over a period. A day reads its whole month. A year reads
+// its months in one transaction, so a flush shows in all of them or in none. A value that counts nothing under filter
+// is left out; an unknown dimension is an error.
+func (db *DB) Breakdown(host string, dimension Dimension, period string, filter Filter) (map[string]Counts, error) {
+	tag, ok := dimensionTags[dimension]
+	if !ok {
+		return nil, fmt.Errorf("%w: %d", errBadDimension, dimension)
+	}
+
+	date, err := checked(period, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -496,18 +543,18 @@ func (db *DB) Dim(host, tag, period string, f Filter) (map[string]Counts, error)
 		prefixes = append(prefixes, encKey(tag, hostKey(host), month))
 	}
 
-	out := map[string]Counts{}
+	byValue := map[string]Counts{}
 
-	err = db.scan(f, func(rest []byte, counts Counts) {
-		sum := out[string(rest)]
+	err = db.scan(filter, func(rest []byte, counts Counts) {
+		sum := byValue[string(rest)]
 		sum.add(counts)
-		out[string(rest)] = sum
+		byValue[string(rest)] = sum
 	}, prefixes...)
 	if err != nil {
 		return nil, err
 	}
 
-	return out, nil
+	return byValue, nil
 }
 
 // Returns the compact date of a period once both the period and the filter are valid.

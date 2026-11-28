@@ -85,7 +85,7 @@ func TestVisits(t *testing.T) {
 		{hour(2), withVisits(pageCounts(1, 1), 1)},
 	}
 
-	if got := series(t, db, "h", tagHour, "2000-01-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := series(t, db, "h", Hours, "2000-01-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("hour series = %+v, want %+v", got, want)
 	}
 }
@@ -140,18 +140,18 @@ func TestVisitZone(t *testing.T) {
 	first := base.Add(-5*time.Hour - 30*time.Minute) // the first instant of 2000 in Kolkata
 	flush(t, db, req("h", "192.0.2.1", "/a", first), req("h", "192.0.2.2", "/b", first.Add(2*time.Hour)))
 
-	if got := series(t, db, "h", tagHour, "2000-01-01", Filter{}); len(got) == 0 || got[0].At != "2000010100" ||
+	if got := series(t, db, "h", Hours, "2000-01-01", Filter{}); len(got) == 0 || got[0].At != "2000010100" ||
 		got[0].Visits != 1 {
 		t.Errorf("hour series = %+v, want a visit in the first hour of 2000", got)
 	}
 
 	want := map[string]Counts{"/a": {Visits: 1}, "/b": {Visits: 1}}
-	if got := dim(t, db, "h", tagEntry, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Entries, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("entry pages = %+v, want %+v", got, want)
 	}
 
 	want = map[string]Counts{"/a": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 }
@@ -162,7 +162,7 @@ func TestEntryKind(t *testing.T) {
 	flush(t, db, req("h", "192.0.2.1", "/a", at(1, 10)))
 
 	for filter, want := range map[Filter]int{{Kind: PageKind}: 1, {Kind: FileKind}: 0} {
-		if got := dim(t, db, "h", tagEntry, "2000-01", filter); len(got) != want {
+		if got := breakdown(t, db, "h", Entries, "2000-01", filter); len(got) != want {
 			t.Errorf("entry pages under %+v = %+v, want %d", filter, got, want)
 		}
 	}
@@ -217,7 +217,7 @@ func TestBotExit(t *testing.T) {
 	flush(t, db, req("h", "192.0.2.2", "/", at(1, 12)))
 
 	for filter, want := range map[Filter]int64{{Audience: Bots}: 1, {}: 0} {
-		if got := dim(t, db, "h", tagExit, "2000-01", filter)["/a"].Visits; got != want {
+		if got := breakdown(t, db, "h", Exits, "2000-01", filter)["/a"].Visits; got != want {
 			t.Errorf("exits of /a in %+v = %d, want %d", filter, got, want)
 		}
 	}
@@ -235,19 +235,19 @@ func TestEntryExit(t *testing.T) {
 		req("h", "192.0.2.2", "/logo.png", t0),
 	)
 
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); len(got) != 0 {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); len(got) != 0 {
 		t.Errorf("exit pages of open visits = %+v, want none", got)
 	}
 
 	flush(t, db, req("h", "192.0.2.3", "/c", t0.Add(time.Hour+3*time.Minute)))
 
 	want := map[string]Counts{"/b": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 
 	want = map[string]Counts{"/a": {Visits: 1}, "/c": {Visits: 1}}
-	if got := dim(t, db, "h", tagEntry, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Entries, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("entry pages = %+v, want %+v", got, want)
 	}
 
@@ -266,12 +266,12 @@ func TestEntryExitPaths(t *testing.T) {
 	flush(t, db, req("h", "192.0.2.1", "/index.html?from=x", base), req("h", "192.0.2.2", "/", base.Add(2*time.Hour)))
 
 	want := map[string]Counts{"/": {Visits: 2}}
-	if got := dim(t, db, "h", tagEntry, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Entries, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("entry pages = %+v, want %+v", got, want)
 	}
 
 	want = map[string]Counts{"/": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 }
@@ -284,7 +284,7 @@ func TestEndByHostNewest(t *testing.T) {
 	flush(t, db, req("h", "192.0.2.2", "/b", t0.Add(2*time.Hour)), req("h", "192.0.2.3", "/c", t0))
 
 	want := map[string]Counts{"/a": {Visits: 1}, "/c": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 
@@ -308,12 +308,12 @@ func TestVisitAhead(t *testing.T) {
 	}
 
 	want := map[string]Counts{"/b": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 
 	want = map[string]Counts{"/a": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, yearAhead.Format("2006-01"), Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, yearAhead.Format("2006-01"), Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages a year ahead = %+v, want %+v", got, want)
 	}
 
@@ -337,11 +337,11 @@ func TestOldLogAfterNew(t *testing.T) {
 		}
 	}
 
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{})["/b"].Visits; got != 1 {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{})["/b"].Visits; got != 1 {
 		t.Errorf("exits of /b = %d, want 1", got)
 	}
 
-	if got := dim(t, db, "h", tagExit, newer.Format("2006-01"), Filter{}); len(got) != 0 {
+	if got := breakdown(t, db, "h", Exits, newer.Format("2006-01"), Filter{}); len(got) != 0 {
 		t.Errorf("exit pages of the newer month = %+v, want none", got)
 	}
 }
@@ -375,7 +375,7 @@ func TestAbandonedVisit(t *testing.T) {
 
 	flush(t, db, req("busy", "192.0.2.2", "/y", monthOn.Add(time.Second)))
 
-	if got := dim(t, db, "quiet", tagExit, "2000-01", Filter{})["/a"].Visits; got != 1 {
+	if got := breakdown(t, db, "quiet", Exits, "2000-01", Filter{})["/a"].Visits; got != 1 {
 		t.Errorf("exits of /a = %d, want 1", got)
 	}
 
@@ -390,7 +390,7 @@ func TestExitMonth(t *testing.T) {
 	end := base.AddDate(0, 1, 0).Add(-10 * time.Minute)
 	flush(t, db, req("h", "192.0.2.1", "/a", end), req("h", "192.0.2.2", "/", end.Add(2*time.Hour)))
 
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{})["/a"].Visits; got != 1 {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{})["/a"].Visits; got != 1 {
 		t.Errorf("exits of /a in its month = %d, want 1", got)
 	}
 }
@@ -410,7 +410,7 @@ func TestOutOfOrder(t *testing.T) {
 		t.Errorf("visits = %d, want 2", got)
 	}
 
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); got["/c"].Visits != 1 || len(got) != 1 {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); got["/c"].Visits != 1 || len(got) != 1 {
 		t.Errorf("exit pages = %+v, want /c", got)
 	}
 }
@@ -422,7 +422,7 @@ func TestSameSecondExit(t *testing.T) {
 	flush(t, db, req("h", "192.0.2.2", "/", base.Add(2*time.Hour)))
 
 	want := map[string]Counts{"/b": {Visits: 1}}
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
 	}
 }
@@ -520,7 +520,7 @@ func TestVisitTimeout(t *testing.T) {
 		t.Errorf("visits = %d, want 2", got)
 	}
 
-	if got := dim(t, db, "h", tagExit, "2000-01", Filter{})["/"].Visits; got != 1 {
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{})["/"].Visits; got != 1 {
 		t.Errorf("exits = %d, want 1: the timeout ends the first visit", got)
 	}
 }
