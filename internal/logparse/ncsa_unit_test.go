@@ -383,13 +383,16 @@ func TestParseNCSABounds(t *testing.T) {
 	}
 }
 
-// The host is the first field without port 80 or 443. The port follows the last colon, as an IPv6 vhost may have no
-// brackets. The rest reads as Combined.
+// The host is the first field as VHost returns it, empty when the field holds only a port. The port follows the last
+// colon, as an IPv6 vhost may have no brackets. The rest reads as Combined.
 func TestParseVHostCombined(t *testing.T) {
 	for vhost, want := range map[string]string{
+		"$(id).example:80":  OtherHost,
 		"2001:db8::1:80":    "2001:db8::1",
 		"2001:db8::1:8080":  "[2001:db8::1]:8080",
+		":80":               "",
 		"[2001:db8::1]:443": "2001:db8::1",
+		"[]:80":             OtherHost,
 		"example.com.:80":   "example.com",
 		"example.com:443":   "example.com",
 		"example.com:80":    "example.com",

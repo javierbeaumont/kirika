@@ -315,6 +315,8 @@ func TestParseCaddyJSONRangeFixture(t *testing.T) {
 // caddy-json applies VHost to the Host header.
 func TestParseCaddyJSONHost(t *testing.T) {
 	for _, tc := range []struct{ host, want string }{
+		{"", ""},
+		{"$(id).example", OtherHost},
 		{"[::1]:8080", "[::1]:8080"},
 		{"example.com.:443", "example.com"},
 	} {

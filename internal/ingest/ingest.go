@@ -110,8 +110,9 @@ type Reader struct {
 }
 
 // New returns a reader of the log at path that parses its lines with parse and counts them into db by the rules of
-// options. It refuses counting rules that kvstore.Options.Check refuses, a nil parser, an empty method list, a method
-// that is empty or not in upper case and a malformed glob of rotated files.
+// options. It refuses counting rules that kvstore.Options.Check refuses, a nil parser, an empty method list, a default
+// host that logparse.VHost makes logparse.OtherHost, a method that is empty or not in upper case and a malformed glob
+// of rotated files.
 func New(db *kvstore.DB, path string, parse logparse.Parser, options Options) (*Reader, error) {
 	if err := options.check(parse); err != nil {
 		return nil, err
@@ -187,6 +188,8 @@ func (o Options) check(parse logparse.Parser) error {
 		return errors.New("ingest: no parser")
 	case len(o.Methods) == 0:
 		return errors.New("ingest: no method to count")
+	case logparse.VHost(o.DefaultHost) == logparse.OtherHost:
+		return fmt.Errorf("ingest: default host %q is not a valid name or address with an optional port", o.DefaultHost)
 	}
 
 	for _, m := range o.Methods {

@@ -24,6 +24,7 @@ package logparse
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -77,24 +78,103 @@ func unbracket(s string) string {
 	return s
 }
 
-// VHost returns a host without a name's final dot and without an empty or default port, 80 or 443. Any other port
-// stays, since it usually serves another site, and a valid one loses its leading zeros. An IPv6 address left without a
-// port loses its brackets.
+// OtherHost replaces a host that is not a valid name or address with an optional port, such as one a scanner sends to a
+// catch-all server block. No valid host can be it.
+const OtherHost = "(other)"
+
+// VHost returns a host without a name's final dot and without an empty or default port, 80 or 443. Any other port stays
+// without its leading zeros, since it usually serves another site. An IPv6 address takes the form of RFC 5952, or that
+// of the IPv4 address it maps, and loses its brackets when left without a port. A host that is not a valid name or
+// address, or whose port is not a number from 1 to 65535, is OtherHost; an empty one stays empty, as its log names
+// none.
 func VHost(host string) string {
-	name, port, err := net.SplitHostPort(host)
-	if err != nil {
-		return unbracket(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return ""
 	}
 
-	name = strings.TrimSuffix(name, ".")
+	name, port, ok := splitHost(host)
+	if !ok {
+		return OtherHost
+	}
+
 	portNumber, err := strconv.ParseUint(port, 10, 16)
 
 	switch {
 	case port == "" || err == nil && (portNumber == 80 || portNumber == 443):
 		return name
-	case err == nil:
+	case err == nil && portNumber > 0:
 		return net.JoinHostPort(name, strconv.FormatUint(portNumber, 10))
 	default:
-		return net.JoinHostPort(name, port)
+		return OtherHost
 	}
+}
+
+// Returns the name or address of a host and its port, empty when it has none; ok is false when the host is not a valid
+// name or address. A name loses its final dot and an IPv6 address takes the form VHost writes. Brackets hold an IPv6
+// address, which may go without them when no port follows.
+func splitHost(host string) (name, port string, ok bool) {
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return "", "", false
+		}
+
+		addr, err := netip.ParseAddr(host[1:end])
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return "", "", false
+		}
+
+		rest := host[end+1:]
+		port, hasPort := strings.CutPrefix(rest, ":")
+
+		return addr.Unmap().String(), port, hasPort || rest == ""
+	}
+
+	if strings.Count(host, ":") > 1 {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || addr.Zone() != "" {
+			return "", "", false
+		}
+
+		return addr.Unmap().String(), "", true
+	}
+
+	name, port, _ = strings.Cut(host, ":")
+	if _, err := netip.ParseAddr(name); err == nil {
+		return name, port, true // with no colon, an IPv4 address
+	}
+
+	name = strings.TrimSuffix(name, ".")
+
+	return name, port, validName(name)
+}
+
+// Reports whether name is a valid host name (RFC 1035 and 1123): labels of 1 to 63 letters, digits, '-' or '_' joined
+// by dots, none starting or ending with '-', in 253 bytes at most. The last label is not all digits (RFC 3696, section
+// 2): such a name is an IPv4 address or invalid. RFC 1123 leaves out '_', which browsers and Go's resolver accept.
+func validName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+
+	labels := strings.Split(name, ".")
+
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, c := range []byte(label) {
+			if !isAlnum(c) && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// Reports whether c is an ASCII letter or digit.
+func isAlnum(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }

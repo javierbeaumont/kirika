@@ -276,10 +276,10 @@ func dimKey(tag, host, ym, value string) []byte {
 	return append(encKey(tag, host, ym), value...)
 }
 
-// Returns a host as every key holds it: lowercase and clipped, or "unknown" when empty.
+// Returns a host as every key holds it: lowercase and clipped, or when empty "(none)", which no valid host can be.
 func hostKey(host string) string {
 	if host == "" {
-		return "unknown"
+		return "(none)"
 	}
 
 	return clip(strings.ToLower(host))

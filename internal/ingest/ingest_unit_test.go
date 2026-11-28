@@ -25,6 +25,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"reflect"
@@ -276,10 +277,10 @@ func TestNewRefuses(t *testing.T) {
 func TestNewDefaultHost(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                  "",
-		"example.com":       "example.com",
-		"example.com:443":   "example.com",
-		"example.com:08080": "example.com:8080",
 		"[2001:db8::1]:80":  "2001:db8::1",
+		"example.com":       "example.com",
+		"example.com:08080": "example.com:8080",
+		"example.com:443":   "example.com",
 	} {
 		o := DefaultOptions()
 		o.DefaultHost = in
@@ -291,6 +292,21 @@ func TestNewDefaultHost(t *testing.T) {
 
 		if r.host != want {
 			t.Errorf("the default host %q became %q, want %q", in, r.host, want)
+		}
+	}
+}
+
+// New refuses a default host that is not a valid name or address with an optional port.
+func TestNewRefusesDefaultHost(t *testing.T) {
+	for _, host := range []string{"(other)", ".", "b\u00fccher.example", "example.com:http"} {
+		o := DefaultOptions()
+		o.DefaultHost = host
+
+		r, err := New(nil, "access.log", logparse.ParseNCSA, o)
+
+		want := fmt.Sprintf("ingest: default host %q is not a valid name or address with an optional port", host)
+		if err == nil || err.Error() != want || r != nil {
+			t.Errorf("New with the default host %q: %v, want %q", host, err, want)
 		}
 	}
 }

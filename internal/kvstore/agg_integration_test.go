@@ -113,7 +113,7 @@ func withVisits(c Counts, v int64) Counts {
 }
 
 // Totals, Series and Dim read what a flush stored: a host's counters over a year, a month or a day, its days or hours
-// in date order, and a month's values of each dimension. An empty host reads the unknown one.
+// in date order, and a month's values of each dimension. An empty host reads as (none).
 func TestReads(t *testing.T) {
 	db := openStore(t)
 	referred := page("a.example", "/", 200, 10, at(1, 10))
@@ -139,7 +139,7 @@ func TestReads(t *testing.T) {
 		{"a.example", "2000-01", Counts{HitBandwidth: 40, Hits: 4, PageBandwidth: 40, Pages: 3}},
 		{"a.example", "2000-01-01", Counts{HitBandwidth: 20, Hits: 3, PageBandwidth: 20, Pages: 2}},
 		{"a.example", day(3), Counts{}},
-		{"unknown", "2000-01", pageCounts(1, 5)},
+		{"(none)", "2000-01", pageCounts(1, 5)},
 		{"", "2000-01", pageCounts(1, 5)},
 		{"b.example", "2000", Counts{}},
 	} {

@@ -52,8 +52,8 @@ func ParseNCSA(line []byte) (Event, error) {
 //
 //	vhost:port client ident authuser [time] "request" status size ["referer" "user-agent"]
 //
-// Event.Host is the vhost, as VHost returns it. A first field with no port, as an NCSA line's IPv4 or named client, is
-// an error.
+// Event.Host is the vhost, as VHost returns it, or empty when the field holds only a port. A first field with no port,
+// as an NCSA line's IPv4 or named client, is an error.
 func ParseVHostCombined(line []byte) (Event, error) {
 	scanner := &clfScanner{s: string(line)}
 
@@ -72,8 +72,8 @@ func ParseVHostCombined(line []byte) (Event, error) {
 	return event, nil
 }
 
-// Returns the vhost of a %v:%p field as VHost returns it, and false without a numeric port. The port follows the last
-// colon, as %v may be an IPv6 address without brackets.
+// Returns the vhost of a %v:%p field as VHost returns it, empty when %v is, and false without a port number. The port
+// follows the last colon, as %v may be an IPv6 address without brackets.
 func vhostHost(field string) (host string, hasPort bool) {
 	colon := strings.LastIndexByte(field, ':')
 	if colon < 0 {
@@ -83,6 +83,10 @@ func vhostHost(field string) (host string, hasPort bool) {
 	port := field[colon+1:]
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return "", false
+	}
+
+	if colon == 0 {
+		return "", true
 	}
 
 	return VHost(net.JoinHostPort(unbracket(field[:colon]), port)), true

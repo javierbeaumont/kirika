@@ -68,7 +68,7 @@ func counted(b *Batch, prefix []byte, f Filter) map[string]Counts {
 }
 
 // A request counts in its host's hour and day, and in its month's path, status, referrer and client kind. An empty host
-// counts as unknown.
+// counts under (none).
 func TestApply(t *testing.T) {
 	referred := page("a.example", "/", 200, 10, at(1, 10))
 	referred.Referer = "https://r.example/"
@@ -95,25 +95,25 @@ func TestApply(t *testing.T) {
 		hour("a.example", at(1, 11)):                        {Hits: 1},
 		hour("a.example", at(2, 0)):                         pageCounts(1, 20),
 		hour("a.example", feb):                              pageCounts(1, 7),
-		hour("unknown", at(2, 0)):                           pageCounts(1, 5),
+		hour("(none)", at(2, 0)):                            pageCounts(1, 5),
 		day("a.example", jan):                               {HitBandwidth: 20, Hits: 3, PageBandwidth: 20, Pages: 2},
 		day("a.example", at(2, 0)):                          pageCounts(1, 20),
 		day("a.example", feb):                               pageCounts(1, 7),
-		day("unknown", at(2, 0)):                            pageCounts(1, 5),
+		day("(none)", at(2, 0)):                             pageCounts(1, 5),
 		dim(tagURL, "a.example", jan, "/"):                  pageCounts(2, 20),
 		dim(tagURL, "a.example", jan, "/logo.png"):          {Hits: 1},
 		dim(tagURL, "a.example", jan, "/blog"):              pageCounts(1, 20),
 		dim(tagURL, "a.example", feb, "/"):                  pageCounts(1, 7),
-		dim(tagURL, "unknown", jan, "/"):                    pageCounts(1, 5),
+		dim(tagURL, "(none)", jan, "/"):                     pageCounts(1, 5),
 		dim(tagStat, "a.example", jan, "200"):               pageCounts(3, 40),
 		dim(tagStat, "a.example", jan, "304"):               {Hits: 1},
 		dim(tagStat, "a.example", feb, "200"):               pageCounts(1, 7),
-		dim(tagStat, "unknown", jan, "200"):                 pageCounts(1, 5),
+		dim(tagStat, "(none)", jan, "200"):                  pageCounts(1, 5),
 		dim(tagRef, "a.example", jan, "https://r.example/"): pageCounts(1, 10),
 		dim(tagCli, "a.example", jan, "desktop"):            {HitBandwidth: 30, Hits: 3, PageBandwidth: 30, Pages: 2},
 		dim(tagCli, "a.example", jan, "mobile"):             pageCounts(1, 10),
 		dim(tagCli, "a.example", feb, "desktop"):            pageCounts(1, 7),
-		dim(tagCli, "unknown", jan, "desktop"):              pageCounts(1, 5),
+		dim(tagCli, "(none)", jan, "desktop"):               pageCounts(1, 5),
 	}
 
 	got := counted(b, nil, Filter{})
