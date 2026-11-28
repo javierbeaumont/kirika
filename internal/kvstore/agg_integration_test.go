@@ -273,7 +273,7 @@ func TestBytesOnly(t *testing.T) {
 	}
 }
 
-// A year merges its months and a day reads its month.
+// A year merges its months.
 func TestBreakdownPeriods(t *testing.T) {
 	db := openStore(t)
 	flush(t, db,
@@ -283,9 +283,8 @@ func TestBreakdownPeriods(t *testing.T) {
 	)
 
 	for period, hits := range map[string]int64{
-		"2000":                         2,
-		"2000-01":                      1,
-		at(20, 0).Format("2006-01-02"): 1,
+		"2000":    2,
+		"2000-01": 1,
 		at(1, 0).AddDate(0, 1, 0).Format("2006-01"): 0,
 	} {
 		if got := breakdown(t, db, "h", URLs, period, Filter{})["/"].Hits; got != hits {
@@ -336,7 +335,7 @@ func TestHosts(t *testing.T) {
 	}
 }
 
-// Hosts lists each host once, in name order, with the months of its first and last days.
+// Hosts lists each host once, in name order, with its first and last days.
 func TestHostList(t *testing.T) {
 	db := openStore(t)
 
@@ -352,8 +351,8 @@ func TestHostList(t *testing.T) {
 		page("zz", "/", 200, 1, early),
 	)
 
-	month := func(d time.Time) string { return d.Format("2006-01") }
-	want := []Host{{"aaa", month(base), month(late)}, {"zz", month(early), month(base)}}
+	day := func(when time.Time) string { return when.Format("2006-01-02") }
+	want := []Host{{"aaa", day(base), day(late)}, {"zz", day(early), day(base)}}
 
 	if got, err := db.Hosts(); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("Hosts = %+v, %v; want %+v", got, err, want)
@@ -382,31 +381,22 @@ func TestHostListLastKey(t *testing.T) {
 		putRaw(t, db, bktAgg, key, nil)
 	}
 
-	want := []Host{{"a", "2000-01", "2000-01"}, {"h", "2000-01", late.Format("2006-01")}}
+	want := []Host{{"a", "2000-01-01", "2000-01-01"}, {"h", "2000-01-01", late.Format("2006-01-02")}}
 	if got, err := db.Hosts(); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("Hosts = %+v, %v; want %+v", got, err, want)
 	}
 }
 
-// A last day key of another shape fails Hosts.
+// A last day key of another shape, or whose day does not exist, fails Hosts.
 func TestHostListCorruptLast(t *testing.T) {
-	db := openStore(t)
-	putRaw(t, db, bktAgg, timeKey(tagDay, "h", "20000101"), nil)
-	putRaw(t, db, bktAgg, timeKey(tagDay, "h", "200001019"), nil)
+	for _, date := range []string{"200001019", "20001301"} {
+		db := openStore(t)
+		putRaw(t, db, bktAgg, timeKey(tagDay, "h", "20000101"), nil)
+		putRaw(t, db, bktAgg, timeKey(tagDay, "h", date), nil)
 
-	if _, err := db.Hosts(); !errors.Is(err, errBadKey) {
-		t.Errorf("Hosts: err = %v, want errBadKey", err)
-	}
-}
-
-// Hosts lists a host whose last date sorts after every valid date.
-func TestHostListDateAfterAll(t *testing.T) {
-	db := openStore(t)
-	putRaw(t, db, bktAgg, timeKey(tagDay, "h", "20000101"), nil)
-	putRaw(t, db, bktAgg, timeKey(tagDay, "h", "\xff1234567"), nil)
-
-	if got, err := db.Hosts(); err != nil || len(got) != 1 || got[0].Name != "h" || got[0].First != "2000-01" {
-		t.Errorf("Hosts = %+v, %v; want h only, from 2000-01", got, err)
+		if _, err := db.Hosts(); !errors.Is(err, errBadKey) {
+			t.Errorf("Hosts with last date %q: err = %v, want errBadKey", date, err)
+		}
 	}
 }
 
@@ -415,7 +405,7 @@ func TestHostListLongLength(t *testing.T) {
 	db := openStore(t)
 	putRaw(t, db, bktAgg, append(encKey(tagDay), 0x81, 0x00, 'h', '2', '0', '0', '0', '0', '1', '0', '1'), nil)
 
-	want := []Host{{"h", "2000-01", "2000-01"}}
+	want := []Host{{"h", "2000-01-01", "2000-01-01"}}
 	if got, err := db.Hosts(); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("Hosts = %+v, %v; want %+v", got, err, want)
 	}

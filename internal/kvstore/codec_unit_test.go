@@ -47,12 +47,25 @@ func TestEncKey(t *testing.T) {
 	}
 }
 
+// Add caps each counter at math.MaxInt64.
 func TestCountsAdd(t *testing.T) {
-	c := Counts{HitBandwidth: math.MaxInt64, Hits: 1, PageBandwidth: 5, Pages: math.MaxInt64 - 1, Visits: 7}
-	c.add(Counts{HitBandwidth: math.MaxInt64, Hits: 2, PageBandwidth: math.MaxInt64, Pages: 1, Visits: math.MaxInt64})
+	sum := Counts{HitBandwidth: math.MaxInt64, Hits: 1, PageBandwidth: 5, Pages: math.MaxInt64 - 1, Visits: 7}
+	sum.Add(Counts{
+		HitBandwidth: math.MaxInt64, Hits: 2, PageBandwidth: math.MaxInt64, Pages: 1, Visits: math.MaxInt64 - 1,
+	})
 
-	if want := (Counts{math.MaxInt64, 3, math.MaxInt64, math.MaxInt64, math.MaxInt64}); c != want {
-		t.Errorf("add = %+v, want %+v", c, want)
+	if want := (Counts{math.MaxInt64, 3, math.MaxInt64, math.MaxInt64, math.MaxInt64}); sum != want {
+		t.Errorf("Add = %+v, want %+v", sum, want)
+	}
+}
+
+// Add sums a negative counter, capped at math.MinInt64.
+func TestCountsAddNegative(t *testing.T) {
+	sum := Counts{Hits: 5, Visits: math.MinInt64 + 1}
+	sum.Add(Counts{Hits: -1, Visits: -2})
+
+	if want := (Counts{Hits: 4, Visits: math.MinInt64}); sum != want {
+		t.Errorf("Add = %+v, want %+v", sum, want)
 	}
 }
 

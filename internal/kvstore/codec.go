@@ -42,21 +42,24 @@ type Counts struct {
 	Visits        int64
 }
 
-// Adds d to c, capping each counter at math.MaxInt64. Counters are never negative.
-func (c *Counts) add(d Counts) {
-	c.HitBandwidth = addCapped(c.HitBandwidth, d.HitBandwidth)
-	c.Hits = addCapped(c.Hits, d.Hits)
-	c.PageBandwidth = addCapped(c.PageBandwidth, d.PageBandwidth)
-	c.Pages = addCapped(c.Pages, d.Pages)
-	c.Visits = addCapped(c.Visits, d.Visits)
+// Add adds other to c, capping each counter at math.MinInt64 and math.MaxInt64.
+func (c *Counts) Add(other Counts) {
+	c.HitBandwidth = addCapped(c.HitBandwidth, other.HitBandwidth)
+	c.Hits = addCapped(c.Hits, other.Hits)
+	c.PageBandwidth = addCapped(c.PageBandwidth, other.PageBandwidth)
+	c.Pages = addCapped(c.Pages, other.Pages)
+	c.Visits = addCapped(c.Visits, other.Visits)
 }
 
-func addCapped(a, b int64) int64 {
-	if a > math.MaxInt64-b {
+func addCapped(total, more int64) int64 {
+	switch {
+	case more > 0 && total > math.MaxInt64-more:
 		return math.MaxInt64
+	case more < 0 && total < math.MinInt64-more:
+		return math.MinInt64
+	default:
+		return total + more
 	}
-
-	return a + b
 }
 
 // Joins the parts of a key, each preceded by its length as a uvarint, so no byte inside a part can be read as a
@@ -71,7 +74,7 @@ func encKey(parts ...string) []byte {
 	return key
 }
 
-// The counters of one key, one set per class present, in class order.
+// The non-negative counters of one key, one set per class present, in class order.
 type tally []classCounts
 
 type classCounts struct {
@@ -79,18 +82,18 @@ type classCounts struct {
 	Counts
 }
 
-// Adds c to the counters of class cl.
-func (t tally) add(cl class, c Counts) tally {
-	i := sort.Search(len(t), func(i int) bool { return t[i].class >= cl })
-	if i < len(t) && t[i].class == cl {
-		t[i].add(c)
+// Adds counts to the counters of a traffic class.
+func (t tally) add(trafficClass class, counts Counts) tally {
+	i := sort.Search(len(t), func(i int) bool { return t[i].class >= trafficClass })
+	if i < len(t) && t[i].class == trafficClass {
+		t[i].Add(counts)
 
 		return t
 	}
 
 	t = append(t, classCounts{})
 	copy(t[i+1:], t[i:])
-	t[i] = classCounts{cl, c}
+	t[i] = classCounts{trafficClass, counts}
 
 	return t
 }

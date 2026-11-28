@@ -118,9 +118,9 @@ func (f Filter) has(c class) bool {
 func (f Filter) sum(counters tally) Counts {
 	var counts Counts
 
-	for _, e := range counters {
-		if f.has(e.class) {
-			counts.add(e.Counts)
+	for _, entry := range counters {
+		if f.has(entry.class) {
+			counts.Add(entry.Counts)
 		}
 	}
 

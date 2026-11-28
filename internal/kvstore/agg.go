@@ -95,6 +95,7 @@ var (
 	errBadKey       = errors.New("kvstore: corrupt key")
 	errBadPeriod    = errors.New("kvstore: invalid period, want YYYY, YYYY-MM or YYYY-MM-DD")
 	errBadStep      = errors.New("kvstore: unknown series step")
+	errDayBreakdown = errors.New("kvstore: a breakdown is monthly, want YYYY or YYYY-MM")
 )
 
 // DefaultVisitTimeout is the longest gap between two pages of one visit, unless told otherwise. It is AWStats'
@@ -137,7 +138,7 @@ type Batch struct {
 	valid       map[int]bool
 }
 
-// Host is a host with data and the YYYY-MM months, in the store's zone, of its first and last days.
+// Host is a host with data and its first and last days, YYYY-MM-DD in the store's zone.
 type Host struct {
 	Name        string
 	First, Last string
@@ -210,8 +211,18 @@ func (db *DB) NewBatch(o Options) *Batch {
 // canonicalURI gives, and an index page under its directory. A page also adds clientKey(event.ClientIP) to its month's
 // unique visitors, and a correct one to the client's visits. A missing status or referrer adds no value to its
 // dimension, and a missing client no visitor or visit. The client kind is uaclass.Bot when the path asks for
-// robots.txt, else Unknown when the log carries no User-Agent.
+// robots.txt, else Unknown when the log carries no User-Agent. It panics on a negative size or on a year outside 0-9999
+// in the store's zone.
 func (b *Batch) Apply(event logparse.Event) {
+	localTime := event.Time.In(b.loc)
+
+	switch year := localTime.Year(); {
+	case event.Size < 0:
+		panic(fmt.Sprintf("kvstore: event size %d is negative", event.Size))
+	case year < 0 || year > 9999:
+		panic(fmt.Sprintf("kvstore: event year %d is outside 0-9999", year))
+	}
+
 	host := hostKey(event.Host)
 	path := canonicalURI(cutAt(event.Path, b.cut))
 
@@ -240,7 +251,6 @@ func (b *Batch) Apply(event logparse.Event) {
 		path = fold(path, b.index)
 	}
 
-	localTime := event.Time.In(b.loc)
 	b.add(timeKey(tagHour, host, localTime.Format("2006010215")), trafficClass, counts)
 	b.add(timeKey(tagDay, host, localTime.Format("20060102")), trafficClass, counts)
 
@@ -488,15 +498,15 @@ func (db *DB) scan(filter Filter, yield func(rest []byte, counts Counts), prefix
 }
 
 // Totals returns a host's counters over a period.
-func (db *DB) Totals(host, period string, f Filter) (Counts, error) {
-	date, err := checked(period, f)
+func (db *DB) Totals(host, period string, filter Filter) (Counts, error) {
+	date, err := checked(period, filter)
 	if err != nil {
 		return Counts{}, err
 	}
 
 	var sum Counts
 
-	err = db.scan(f, func(_ []byte, counts Counts) { sum.add(counts) }, timeKey(tagDay, hostKey(host), date))
+	err = db.scan(filter, func(_ []byte, counts Counts) { sum.Add(counts) }, timeKey(tagDay, hostKey(host), date))
 
 	return sum, err
 }
@@ -523,9 +533,9 @@ func (db *DB) Series(host string, step Step, period string, filter Filter) ([]Ti
 	return points, err
 }
 
-// Breakdown returns a host's counters per value of a dimension over a period. A day reads its whole month. A year reads
-// its months in one transaction, so a flush shows in all of them or in none. A value that counts nothing under filter
-// is left out; an unknown dimension is an error.
+// Breakdown returns a host's counters per value of a dimension over a year or a month. A year reads its months in one
+// transaction, so a flush shows in all of them or in none. A value that counts nothing under filter is left out; a day
+// or an unknown dimension is an error.
 func (db *DB) Breakdown(host string, dimension Dimension, period string, filter Filter) (map[string]Counts, error) {
 	tag, ok := dimensionTags[dimension]
 	if !ok {
@@ -535,6 +545,10 @@ func (db *DB) Breakdown(host string, dimension Dimension, period string, filter 
 	date, err := checked(period, filter)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(date) == len("YYYYMMDD") {
+		return nil, fmt.Errorf("%w: %q", errDayBreakdown, period)
 	}
 
 	var prefixes [][]byte
@@ -547,7 +561,7 @@ func (db *DB) Breakdown(host string, dimension Dimension, period string, filter 
 
 	err = db.scan(filter, func(rest []byte, counts Counts) {
 		sum := byValue[string(rest)]
-		sum.add(counts)
+		sum.Add(counts)
 		byValue[string(rest)] = sum
 	}, prefixes...)
 	if err != nil {
@@ -568,29 +582,29 @@ func checked(period string, f Filter) (string, error) {
 
 // Hosts returns every host with data, in name order.
 func (db *DB) Hosts() ([]Host, error) {
-	var out []Host
+	var hosts []Host
 
 	err := db.file.View(func(tx *bolt.Tx) error {
-		day := encKey(tagDay)
-		cur := tx.Bucket(bktAgg).Cursor()
+		prefix := encKey(tagDay)
+		cursor := tx.Bucket(bktAgg).Cursor()
 
 		// A host's day keys are adjacent and in date order.
-		for first, _ := cur.Seek(day); bytes.HasPrefix(first, day); {
-			name, firstMonth, ok := splitDay(first[len(day):])
+		for first, _ := cursor.Seek(prefix); bytes.HasPrefix(first, prefix); {
+			name, firstDay, ok := splitDay(first[len(prefix):])
 			if !ok {
 				return fmt.Errorf("%w: %q", errBadKey, first)
 			}
 
 			// From the key after this host's, or from past the end, Prev lands on its last day key.
-			next, _ := cur.Seek(prefixEnd(first[:len(first)-len("YYYYMMDD")]))
-			last, _ := cur.Prev()
+			next, _ := cursor.Seek(prefixEnd(first[:len(first)-len("YYYYMMDD")]))
+			last, _ := cursor.Prev()
 
-			_, lastMonth, ok := splitDay(last[len(day):])
+			_, lastDay, ok := splitDay(last[len(prefix):])
 			if !ok {
 				return fmt.Errorf("%w: %q", errBadKey, last)
 			}
 
-			out = append(out, Host{Name: name, First: firstMonth, Last: lastMonth})
+			hosts = append(hosts, Host{Name: name, First: firstDay, Last: lastDay})
 			first = next
 		}
 
@@ -600,9 +614,9 @@ func (db *DB) Hosts() ([]Host, error) {
 		return nil, err
 	}
 
-	slices.SortFunc(out, func(a, b Host) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(hosts, func(left, right Host) int { return strings.Compare(left.Name, right.Name) })
 
-	return out, nil
+	return hosts, nil
 }
 
 // Returns the least key above every key that starts with prefix, which must hold a byte below 0xff.
@@ -619,15 +633,18 @@ func prefixEnd(prefix []byte) []byte {
 	return end[:i+1]
 }
 
-// Returns the host and the YYYY-MM month of a day key from what follows its encKey(tagDay). ok is false for a key of
-// another shape.
-func splitDay(rest []byte) (host, month string, ok bool) {
-	n, w := binary.Uvarint(rest)
-	if w <= 0 || len(rest) < w+8 || n != uint64(len(rest)-w-8) {
+// Returns the host and the YYYY-MM-DD day of a day key from what follows its encKey(tagDay). ok is false for a key of
+// another shape or a day that does not exist.
+func splitDay(rest []byte) (host, day string, ok bool) {
+	hostLen, width := binary.Uvarint(rest)
+	if width <= 0 || len(rest) < width+8 || hostLen != uint64(len(rest)-width-8) {
 		return "", "", false
 	}
 
-	date := rest[len(rest)-8:]
+	date, err := time.Parse("20060102", string(rest[len(rest)-8:]))
+	if err != nil {
+		return "", "", false
+	}
 
-	return string(rest[w : len(rest)-8]), string(date[:4]) + "-" + string(date[4:6]), true
+	return string(rest[width : len(rest)-8]), date.Format("2006-01-02"), true
 }

@@ -565,25 +565,28 @@ func TestQuerySeparators(t *testing.T) {
 	}
 }
 
-// A day key gives its host and month, whether the host's length takes one byte of it or two. A key of another shape is
-// refused.
+// A day key gives its host and day, whether the host's length takes one byte of it or two. A key of another shape or
+// with a day that does not exist is refused.
 func TestSplitDay(t *testing.T) {
-	day := len(encKey(tagDay))
-	date := base.Format("20060102")
+	prefixLen := len(encKey(tagDay))
+	when := base.AddDate(0, 1, 2)
+	date := when.Format("20060102")
 
 	for _, host := range []string{"h", strings.Repeat("h", 200)} {
-		name, month, ok := splitDay(timeKey(tagDay, host, date)[day:])
-		if want := base.Format("2006-01"); !ok || name != host || month != want {
-			t.Errorf("splitDay of %.10q... = %.10q..., %q, %v; want %q", host, name, month, ok, want)
+		name, day, ok := splitDay(timeKey(tagDay, host, date)[prefixLen:])
+		if want := when.Format("2006-01-02"); !ok || name != host || day != want {
+			t.Errorf("splitDay of %.10q... = %.10q..., %q, %v; want %q", host, name, day, ok, want)
 		}
 	}
 
-	good := timeKey(tagDay, "h", date)[day:]
+	good := timeKey(tagDay, "h", date)[prefixLen:]
 
 	for name, rest := range map[string][]byte{
 		"cut length":     bytes.Repeat([]byte{0x80}, 8),
 		"wrapped length": binary.AppendUvarint(nil, math.MaxUint64-7),
 		"long date":      append(bytes.Clone(good), '0'),
+		"letter in date": timeKey(tagDay, "h", date[:7]+"x")[prefixLen:],
+		"month 13":       timeKey(tagDay, "h", date[:4]+"13"+date[6:])[prefixLen:],
 	} {
 		if _, _, ok := splitDay(rest); ok {
 			t.Errorf("%s %q: split", name, rest)
@@ -598,6 +601,40 @@ func TestBandwidthCapped(t *testing.T) {
 	got := counted(applied(ev, ev), encKey(tagDay, "h"), Filter{})[base.Format("20060102")]
 	if got.HitBandwidth != math.MaxInt64 || got.PageBandwidth != math.MaxInt64 {
 		t.Errorf("bandwidth = %d, %d of pages; want math.MaxInt64 for both", got.HitBandwidth, got.PageBandwidth)
+	}
+}
+
+// Apply panics on a negative size or on a year outside 0-9999 in the batch's zone.
+func TestApplyPanics(t *testing.T) {
+	zone := time.FixedZone("UTC+1", 3600)
+	first0 := base.AddDate(-2000, 0, 0).Add(-time.Hour)    // the first instant of the year 0 in zone
+	first10000 := base.AddDate(8000, 0, 0).Add(-time.Hour) // the first instant of the year 10000 in zone
+
+	for _, tc := range []struct {
+		name  string
+		event logparse.Event
+		want  string
+	}{
+		{"negative size", page("h", "/", 200, -1, base), "kvstore: event size -1 is negative"},
+		{"year -1", page("h", "/", 200, 1, first0.Add(-time.Second)), "kvstore: event year -1 is outside 0-9999"},
+		{"year 0", page("h", "/", 200, 1, first0), ""},
+		{"year 9999", page("h", "/", 200, 1, first10000.Add(-time.Second)), ""},
+		{"year 10000", page("h", "/", 200, 1, first10000), "kvstore: event year 10000 is outside 0-9999"},
+	} {
+		func() {
+			defer func() {
+				got := ""
+				if panicked := recover(); panicked != nil {
+					got = fmt.Sprint(panicked)
+				}
+
+				if got != tc.want {
+					t.Errorf("Apply with %s panicked with %q, want %q", tc.name, got, tc.want)
+				}
+			}()
+
+			batchIn(zone, DefaultOptions()).Apply(tc.event)
+		}()
 	}
 }
 
@@ -768,5 +805,14 @@ func TestBadDimension(t *testing.T) {
 		if _, err := db.Breakdown("h", dimension, "2000", Filter{}); !errors.Is(err, errBadDimension) {
 			t.Errorf("Breakdown with dimension %d: err = %v, want errBadDimension", dimension, err)
 		}
+	}
+}
+
+// Breakdown refuses a day.
+func TestBreakdownDay(t *testing.T) {
+	db := &DB{}
+
+	if _, err := db.Breakdown("h", URLs, "2000-01-01", Filter{}); !errors.Is(err, errDayBreakdown) {
+		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
 	}
 }
