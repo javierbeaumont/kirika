@@ -802,6 +802,38 @@ func TestWriteTallies(t *testing.T) {
 	}
 }
 
+// Sinking a month puts it under the least of its children until neither is on a lesser value, and leaves an empty heap
+// as it is.
+func TestSink(t *testing.T) {
+	for _, tc := range []struct{ name, heap, want string }{
+		{"no month", "", ""},
+		{"one month", "a", "a"},
+		{"only a left child, lesser", "ba", "ab"},
+		{"the right child the least", "cba", "abc"},
+		{"the left child the least", "cab", "acb"},
+		{"equal children", "baa", "aba"},
+		{"already the least", "abc", "abc"},
+		{"two levels down", "zbcdefg", "bdczefg"},
+		{"down to a level with one child", "zbcd", "bdcz"},
+	} {
+		var heap []*monthCursor
+		for _, value := range tc.heap {
+			heap = append(heap, &monthCursor{value: []byte(string(value))})
+		}
+
+		sink(heap, 0)
+
+		got := ""
+		for _, month := range heap {
+			got += string(month.value)
+		}
+
+		if got != tc.want {
+			t.Errorf("%s: %q sunk = %q, want %q", tc.name, tc.heap, got, tc.want)
+		}
+	}
+}
+
 // Each read of a snapshot with no View panics.
 func TestSnapshotOutsideView(t *testing.T) {
 	snapshot := &Snapshot{}
@@ -809,7 +841,7 @@ func TestSnapshotOutsideView(t *testing.T) {
 	for name, read := range map[string]func(){
 		"Totals":    func() { _, _ = snapshot.Totals("h", "2000", Filter{}) },
 		"Series":    func() { _, _ = snapshot.Series("h", Days, "2000", Filter{}) },
-		"Breakdown": func() { _, _ = snapshot.Breakdown("h", URLs, "2000", Filter{}) },
+		"Breakdown": func() { _ = snapshot.Breakdown("h", "2000", Filter{}, discard, URLs) },
 		"Hosts":     func() { _, _ = snapshot.Hosts() },
 		"Unique":    func() { _, _ = snapshot.Unique("2000", Filter{}, "h") },
 	} {
@@ -838,7 +870,7 @@ func TestBadPeriod(t *testing.T) {
 		t.Errorf("Series(%q): err = %v, want errBadPeriod", period, err)
 	}
 
-	if _, err := snapshot.Breakdown("h", URLs, period, Filter{}); !errors.Is(err, errBadPeriod) {
+	if err := snapshot.Breakdown("h", period, Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Breakdown(%q): err = %v, want errBadPeriod", period, err)
 	}
 }
@@ -855,7 +887,7 @@ func TestBadFilter(t *testing.T) {
 		t.Errorf("Series: err = %v, want errBadFilter", err)
 	}
 
-	if _, err := snapshot.Breakdown("h", URLs, "2000", bad); !errors.Is(err, errBadFilter) {
+	if err := snapshot.Breakdown("h", "2000", bad, discard, URLs); !errors.Is(err, errBadFilter) {
 		t.Errorf("Breakdown: err = %v, want errBadFilter", err)
 	}
 }
@@ -871,14 +903,26 @@ func TestBadStep(t *testing.T) {
 	}
 }
 
-// Breakdown refuses an unknown dimension, the zero value included.
+// Breakdown refuses an unknown dimension, the zero value included, even after a known one or with a bad period, and a
+// call with none.
 func TestBadDimension(t *testing.T) {
 	snapshot := &Snapshot{}
 
 	for _, dimension := range []Dimension{0, math.MaxUint8} {
-		if _, err := snapshot.Breakdown("h", dimension, "2000", Filter{}); !errors.Is(err, errBadDimension) {
-			t.Errorf("Breakdown with dimension %d: err = %v, want errBadDimension", dimension, err)
+		for _, dimensions := range [][]Dimension{{dimension}, {URLs, dimension}} {
+			err := snapshot.Breakdown("h", "2000", Filter{}, discard, dimensions...)
+			if !errors.Is(err, errBadDimension) {
+				t.Errorf("Breakdown of dimensions %d: err = %v, want errBadDimension", dimensions, err)
+			}
 		}
+	}
+
+	if err := snapshot.Breakdown("h", "2000-13", Filter{}, discard, 0); !errors.Is(err, errBadDimension) {
+		t.Errorf("Breakdown of an unknown dimension and a bad period: err = %v, want errBadDimension", err)
+	}
+
+	if err := snapshot.Breakdown("h", "2000", Filter{}, discard); !errors.Is(err, errNoDimension) {
+		t.Errorf("Breakdown of no dimension: err = %v, want errNoDimension", err)
 	}
 }
 
@@ -886,7 +930,7 @@ func TestBadDimension(t *testing.T) {
 func TestBreakdownDay(t *testing.T) {
 	snapshot := &Snapshot{}
 
-	if _, err := snapshot.Breakdown("h", URLs, "2000-01-01", Filter{}); !errors.Is(err, errDayBreakdown) {
+	if err := snapshot.Breakdown("h", "2000-01-01", Filter{}, discard, URLs); !errors.Is(err, errDayBreakdown) {
 		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
 	}
 }

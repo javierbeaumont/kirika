@@ -46,6 +46,9 @@ func page(host, path string, status int, size int64, when time.Time) logparse.Ev
 	}
 }
 
+// A yield of Breakdown that keeps nothing.
+func discard(string, []Counts) {}
+
 // Returns the counters of n page hits of size bytes in all.
 func pageCounts(n, size int64) Counts {
 	return Counts{HitBandwidth: size, Hits: n, PageBandwidth: size, Pages: n}

@@ -1435,12 +1435,12 @@ func TestNoUserAgent(t *testing.T) {
 
 	read(t, newReader(t, db, path, logparse.ParseNCSA, options))
 
-	var kinds map[string]kvstore.Counts
+	kinds := map[string]kvstore.Counts{}
 
-	err := db.View(func(snapshot *kvstore.Snapshot) (err error) {
-		kinds, err = snapshot.Breakdown("h", kvstore.ClientKinds, "2000", kvstore.Filter{})
-
-		return err
+	err := db.View(func(snapshot *kvstore.Snapshot) error {
+		return snapshot.Breakdown("h", "2000", kvstore.Filter{}, func(kind string, counts []kvstore.Counts) {
+			kinds[kind] = counts[0]
+		}, kvstore.ClientKinds)
 	})
 	if err != nil {
 		t.Fatalf("Breakdown: %v", err)

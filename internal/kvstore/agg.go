@@ -97,6 +97,7 @@ var (
 	errBadPeriod    = errors.New("kvstore: invalid period, want YYYY, YYYY-MM or YYYY-MM-DD")
 	errBadStep      = errors.New("kvstore: unknown series step")
 	errDayBreakdown = errors.New("kvstore: a breakdown is monthly, want YYYY or YYYY-MM")
+	errNoDimension  = errors.New("kvstore: a breakdown of no dimension")
 )
 
 // DefaultVisitTimeout is the longest gap between two pages of one visit, unless told otherwise. It is AWStats'
@@ -489,21 +490,19 @@ func months(date string) []string {
 	return out
 }
 
-// Calls yield with the rest and the counters of each agg key that starts with one of prefixes and counts something
-// under filter. The rest is valid only inside yield.
-func (s *Snapshot) scan(filter Filter, yield func(rest []byte, counts Counts), prefixes ...[]byte) error {
+// Calls yield with the rest and the counters of each agg key that starts with prefix and counts something under filter.
+// The rest is valid only inside yield.
+func (s *Snapshot) scan(filter Filter, yield func(rest []byte, counts Counts), prefix []byte) error {
 	cursor := s.bucket(bktAgg).Cursor()
 
-	for _, prefix := range prefixes {
-		for key, value := cursor.Seek(prefix); bytes.HasPrefix(key, prefix); key, value = cursor.Next() {
-			stored, err := decodeTally(value)
-			if err != nil {
-				return err
-			}
+	for key, value := cursor.Seek(prefix); bytes.HasPrefix(key, prefix); key, value = cursor.Next() {
+		stored, err := decodeTally(value)
+		if err != nil {
+			return err
+		}
 
-			if counts := filter.sum(stored); counts != (Counts{}) {
-				yield(key[len(prefix):], counts)
-			}
+		if counts := filter.sum(stored); counts != (Counts{}) {
+			yield(key[len(prefix):], counts)
 		}
 	}
 
@@ -546,43 +545,151 @@ func (s *Snapshot) Series(host string, step Step, period string, filter Filter) 
 	return points, err
 }
 
-// Breakdown returns a host's counters per value of a dimension over a year or a month. A value that counts nothing
-// under filter is left out; a day or an unknown dimension is an error.
-func (s *Snapshot) Breakdown(host string, dimension Dimension, period string, filter Filter) (
-	map[string]Counts, error,
-) {
-	tag, ok := dimensionTags[dimension]
-	if !ok {
-		return nil, fmt.Errorf("%w: %d", errBadDimension, dimension)
+// One month of a dimension in a breakdown: a cursor on its keys that count something under the filter, in value order.
+type monthCursor struct {
+	counts    Counts // of the key the cursor is on, under the filter
+	cursor    *bolt.Cursor
+	dimension int // its place among the dimensions asked
+	prefix    []byte
+	value     []byte // what follows the prefix in the key the cursor is on
+}
+
+// Moves to the first key with the prefix that counts something under filter, or with onward to the next one, and tells
+// whether there is one. Passing the other keys here spares the merge their cost.
+func (month *monthCursor) move(filter Filter, onward bool) (bool, error) {
+	for {
+		var key, counters []byte
+
+		if onward {
+			key, counters = month.cursor.Next()
+		} else {
+			key, counters = month.cursor.Seek(month.prefix)
+		}
+
+		if !bytes.HasPrefix(key, month.prefix) {
+			return false, nil
+		}
+
+		stored, err := decodeTally(counters)
+		if err != nil {
+			return false, err
+		}
+
+		if month.counts = filter.sum(stored); month.counts != (Counts{}) {
+			month.value = key[len(month.prefix):]
+
+			return true, nil
+		}
+
+		onward = true
+	}
+}
+
+// Sinks the month at place in a heap whose first month is on the least value.
+func sink(heap []*monthCursor, place int) {
+	for {
+		least := place
+
+		for child := 2*place + 1; child <= 2*place+2 && child < len(heap); child++ {
+			if bytes.Compare(heap[child].value, heap[least].value) < 0 {
+				least = child
+			}
+		}
+
+		if least == place {
+			return
+		}
+
+		heap[place], heap[least] = heap[least], heap[place]
+		place = least
+	}
+}
+
+// Breakdown calls yield with each value of a host's dimensions over a year or a month, in value order, and with its
+// counters in each dimension, in the order asked. A value that counts nothing under filter in every dimension is left
+// out; where it counts in only some, its counters in the rest are zero. The counters are valid only inside yield. A
+// day, an unknown dimension or none is an error, and so is a stored value that cannot be read: yield may have been
+// called by then, though not with every value before it.
+//
+// A year's months are merged as they are read, so a caller keeps only the values it needs.
+func (s *Snapshot) Breakdown(
+	host, period string, filter Filter, yield func(value string, counts []Counts), dimensions ...Dimension,
+) error {
+	if len(dimensions) == 0 {
+		return errNoDimension
+	}
+
+	tags := make([]string, len(dimensions))
+
+	for place, dimension := range dimensions {
+		tag, ok := dimensionTags[dimension]
+		if !ok {
+			return fmt.Errorf("%w: %d", errBadDimension, dimension)
+		}
+
+		tags[place] = tag
 	}
 
 	date, err := checked(period, filter)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if len(date) == len("YYYYMMDD") {
-		return nil, fmt.Errorf("%w: %q", errDayBreakdown, period)
+		return fmt.Errorf("%w: %q", errDayBreakdown, period)
 	}
 
-	var prefixes [][]byte
+	var heap []*monthCursor
 
-	for _, month := range months(date) {
-		prefixes = append(prefixes, encKey(tag, hostKey(host), month))
+	for place, tag := range tags {
+		for _, yearMonth := range months(date) {
+			month := &monthCursor{
+				cursor: s.bucket(bktAgg).Cursor(), dimension: place, prefix: encKey(tag, hostKey(host), yearMonth),
+			}
+
+			found, err := month.move(filter, false)
+			if err != nil {
+				return err
+			}
+
+			if found {
+				heap = append(heap, month)
+			}
+		}
 	}
 
-	byValue := map[string]Counts{}
-
-	err = s.scan(filter, func(rest []byte, counts Counts) {
-		sum := byValue[string(rest)]
-		sum.Add(counts)
-		byValue[string(rest)] = sum
-	}, prefixes...)
-	if err != nil {
-		return nil, err
+	for place := len(heap)/2 - 1; place >= 0; place-- {
+		sink(heap, place)
 	}
 
-	return byValue, nil
+	counts := make([]Counts, len(dimensions))
+
+	for len(heap) > 0 {
+		value := heap[0].value
+
+		clear(counts)
+
+		for len(heap) > 0 && bytes.Equal(heap[0].value, value) {
+			month := heap[0]
+			counts[month.dimension].Add(month.counts)
+
+			found, err := month.move(filter, true)
+			if err != nil {
+				return err
+			}
+
+			if !found {
+				heap[0] = heap[len(heap)-1]
+				heap = heap[:len(heap)-1]
+			}
+
+			sink(heap, 0)
+		}
+
+		yield(string(value), counts)
+	}
+
+	return nil
 }
 
 // Returns the compact date of a period once both the period and the filter are valid.
