@@ -28,6 +28,9 @@ import (
 // The one date the tests write; every other instant is an offset from it.
 var base = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
+// The class of a human's correct request.
+var correctHuman = newClass(false, groupCorrect)
+
 const (
 	botUA     = "Googlebot/2.1"
 	desktopUA = "Mozilla/5.0 (X11; Linux x86_64)"

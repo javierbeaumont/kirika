@@ -31,28 +31,28 @@ import (
 	"testing"
 )
 
-// A day key gives its host and day, whether the host's length takes one byte of it or two. A key of another shape or
-// with a day that does not exist is refused.
+// A day key gives its host and day, whether the host is empty or its length takes one byte of the key or two. A key of
+// another shape or with a day that does not exist is refused.
 func TestSplitDay(t *testing.T) {
-	prefixLen := len(encKey(tagDay))
 	when := base.AddDate(0, 1, 2)
 	date := when.Format("20060102")
+	long := strings.Repeat("h", 200)
 
-	for _, host := range []string{"h", strings.Repeat("h", 200)} {
-		name, day, ok := splitDay(timeKey(tagDay, host, date)[prefixLen:])
+	for host, length := range map[string]string{"": "\x00", "h": "\x01", long: "\xc8\x01"} {
+		name, day, ok := splitDay([]byte(length + host + date))
 		if want := when.Format("2006-01-02"); !ok || name != host || day != want {
 			t.Errorf("splitDay of %.10q... = %.10q..., %q, %v; want %q", host, name, day, ok, want)
 		}
 	}
 
-	good := timeKey(tagDay, "h", date)[prefixLen:]
-
 	for name, rest := range map[string][]byte{
 		"cut length":     bytes.Repeat([]byte{0x80}, 8),
 		"wrapped length": binary.AppendUvarint(nil, math.MaxUint64-7),
-		"long date":      append(bytes.Clone(good), '0'),
-		"letter in date": timeKey(tagDay, "h", date[:7]+"x")[prefixLen:],
-		"month 13":       timeKey(tagDay, "h", date[:4]+"13"+date[6:])[prefixLen:],
+		"short length":   []byte("\x01hh" + date),
+		"long length":    []byte("\x02h" + date),
+		"long date":      []byte("\x01h" + date + "0"),
+		"letter in date": []byte("\x01h" + date[:7] + "x"),
+		"month 13":       []byte("\x01h" + date[:4] + "13" + date[6:]),
 	} {
 		if _, _, ok := splitDay(rest); ok {
 			t.Errorf("%s %q: split", name, rest)
@@ -106,48 +106,53 @@ func TestPrefixEnd(t *testing.T) {
 	}
 }
 
-// Each read refuses a period that is not a year, a month or a day.
-func TestBadPeriod(t *testing.T) {
+// Totals refuses a period that is not a year, a month or a day and a filter with an unknown value, and panics outside a
+// View.
+func TestTotalsRefuses(t *testing.T) {
 	snapshot := &Snapshot{}
-	period := "2000-13"
 
-	if _, err := snapshot.Totals("h", period, Filter{}); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Totals(%q): err = %v, want errBadPeriod", period, err)
+	if _, err := snapshot.Totals("h", "2000-13", Filter{}); !errors.Is(err, errBadPeriod) {
+		t.Errorf("Totals of the month 13: err = %v, want errBadPeriod", err)
 	}
 
-	if _, err := snapshot.Series("h", Days, period, Filter{}); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Series(%q): err = %v, want errBadPeriod", period, err)
+	if _, err := snapshot.Totals("h", "2000", Filter{Kind: FileKind + 1}); !errors.Is(err, errBadFilter) {
+		t.Errorf("Totals with an unknown kind: err = %v, want errBadFilter", err)
 	}
 
-	if err := snapshot.Breakdown("h", period, Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Breakdown(%q): err = %v, want errBadPeriod", period, err)
+	if got := panicOf(func() { _, _ = snapshot.Totals("h", "2000", Filter{}) }); got != outsideView {
+		t.Errorf("Totals outside a View panicked with %q, want %q", got, outsideView)
 	}
 }
 
-func TestBadFilter(t *testing.T) {
+// Series refuses a period that is not a year, a month or a day, a filter with an unknown value and an unknown step, the
+// zero value included, and panics outside a View.
+func TestSeriesRefuses(t *testing.T) {
 	snapshot := &Snapshot{}
-	bad := Filter{Kind: FileKind + 1}
 
-	if _, err := snapshot.Totals("h", "2000", bad); !errors.Is(err, errBadFilter) {
-		t.Errorf("Totals: err = %v, want errBadFilter", err)
+	if _, err := snapshot.Series("h", Days, "2000-13", Filter{}); !errors.Is(err, errBadPeriod) {
+		t.Errorf("Series of the month 13: err = %v, want errBadPeriod", err)
 	}
 
-	if _, err := snapshot.Series("h", Days, "2000", bad); !errors.Is(err, errBadFilter) {
-		t.Errorf("Series: err = %v, want errBadFilter", err)
+	if _, err := snapshot.Series("h", Days, "2000", Filter{Kind: FileKind + 1}); !errors.Is(err, errBadFilter) {
+		t.Errorf("Series with an unknown kind: err = %v, want errBadFilter", err)
 	}
-
-	if err := snapshot.Breakdown("h", "2000", bad, discard, URLs); !errors.Is(err, errBadFilter) {
-		t.Errorf("Breakdown: err = %v, want errBadFilter", err)
-	}
-}
-
-// Series refuses an unknown step, the zero value included.
-func TestBadStep(t *testing.T) {
-	snapshot := &Snapshot{}
 
 	for _, step := range []Step{0, math.MaxUint8} {
 		if _, err := snapshot.Series("h", step, "2000", Filter{}); !errors.Is(err, errBadStep) {
 			t.Errorf("Series with step %d: err = %v, want errBadStep", step, err)
 		}
+	}
+
+	if got := panicOf(func() { _, _ = snapshot.Series("h", Days, "2000", Filter{}) }); got != outsideView {
+		t.Errorf("Series outside a View panicked with %q, want %q", got, outsideView)
+	}
+}
+
+// Hosts panics outside a View.
+func TestHostsPanics(t *testing.T) {
+	snapshot := &Snapshot{}
+
+	if got := panicOf(func() { _, _ = snapshot.Hosts() }); got != outsideView {
+		t.Errorf("Hosts outside a View panicked with %q, want %q", got, outsideView)
 	}
 }

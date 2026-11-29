@@ -36,24 +36,24 @@ import (
 func TestSessionID(t *testing.T) {
 	salt := bytes.Repeat([]byte{1}, saltLen)
 
-	id := idUnder(salt, "h", "c", humanVisits)
-	if len(id) != 16 || !bytes.Equal(idUnder(salt, "h", "c", humanVisits), id) {
+	id := idUnder(salt, "h", "c", correctHuman)
+	if len(id) != 16 || !bytes.Equal(idUnder(salt, "h", "c", correctHuman), id) {
 		t.Fatalf("sessionID = %x, want 16 bytes, the same each time", id)
 	}
 
 	mac := hmac.New(sha256.New, salt)
-	sessionID(mac, "g", "d", humanVisits)
+	sessionID(mac, "g", "d", correctHuman)
 
-	if reused := sessionID(mac, "h", "c", humanVisits); !bytes.Equal(reused, id) {
+	if reused := sessionID(mac, "h", "c", correctHuman); !bytes.Equal(reused, id) {
 		t.Errorf("sessionID with a reused HMAC = %x, want %x", reused, id)
 	}
 
 	for name, other := range map[string][]byte{
-		"salt":                     idUnder(bytes.Repeat([]byte{2}, saltLen), "h", "c", humanVisits),
-		"host":                     idUnder(salt, "g", "c", humanVisits),
-		"client":                   idUnder(salt, "h", "d", humanVisits),
+		"salt":                     idUnder(bytes.Repeat([]byte{2}, saltLen), "h", "c", correctHuman),
+		"host":                     idUnder(salt, "g", "c", correctHuman),
+		"client":                   idUnder(salt, "h", "d", correctHuman),
 		"class":                    idUnder(salt, "h", "c", newClass(true, groupCorrect)),
-		"split of host and client": idUnder(salt, "hc", "", humanVisits),
+		"split of host and client": idUnder(salt, "hc", "", correctHuman),
 	} {
 		if bytes.Equal(other, id) {
 			t.Errorf("another %s gives the same ID", name)
@@ -61,27 +61,49 @@ func TestSessionID(t *testing.T) {
 	}
 }
 
-// A session reads back as written. A value of another format, of a class other than correct pages', malformed, with no
-// visit or with a time outside the years 1 to 9999 reads as none.
-func TestSessionCodec(t *testing.T) {
-	for _, clientSession := range []session{
-		{class: humanVisits, host: "h", visits: []visit{{exit: "/b", last: 1}}},
-		{
-			class:  newClass(true, groupCorrect),
-			visits: []visit{{last: firstVisitTime}, {exit: "/b", last: lastVisitTime}},
+// Sessions and their encodings. The second holds the first and the last times a visit may have.
+var encodedSessions = []struct {
+	session session
+	encoded []byte
+}{
+	{
+		session{class: correctHuman, host: "h", visits: []visit{{exit: "/b", last: 1}}},
+		[]byte{sessionVersion, 0, 1, 'h', 2, 2, '/', 'b'},
+	},
+	{
+		session{class: correctBot, visits: []visit{{last: firstVisitTime}, {exit: "/b", last: lastVisitTime}}},
+		[]byte{
+			sessionVersion, 1, 0, 0xff, 0xdb, 0x8f, 0xf9, 0xce, 0x03, 0, 0xfe, 0x85, 0xa2, 0xff, 0xdf, 0x0e, 2, '/',
+			'b',
 		},
-	} {
-		if got, ok := decodeSession(encodeSession(clientSession)); !ok || !reflect.DeepEqual(got, clientSession) {
-			t.Errorf("round trip of %+v = %+v, %v", clientSession, got, ok)
+	},
+}
+
+// A session is written as its format version, its class and its host, then each visit's last time and its exit.
+func TestEncodeSession(t *testing.T) {
+	for _, tc := range encodedSessions {
+		if got := encodeSession(tc.session); !bytes.Equal(got, tc.encoded) {
+			t.Errorf("encodeSession(%+v) = %x, want %x", tc.session, got, tc.encoded)
 		}
 	}
+}
 
-	good := encodeSession(session{class: humanVisits, host: "h", visits: []visit{{exit: "/b", last: 1}}})
+// A written session is read with its class, its host and its visits.
+func TestDecodeSession(t *testing.T) {
+	for _, tc := range encodedSessions {
+		if got, ok := decodeSession(tc.encoded); !ok || !reflect.DeepEqual(got, tc.session) {
+			t.Errorf("decodeSession(%x) = %+v, %v; want %+v", tc.encoded, got, ok, tc.session)
+		}
+	}
+}
+
+// A value of another format, of a class other than correct pages', malformed, with no visit or with a time outside the
+// years 1 to 9999 reads as no session.
+func TestDecodeSessionRefuses(t *testing.T) {
+	good := []byte{sessionVersion, 0, 1, 'h', 2, 2, '/', 'b'} // a human's visit to host h, last at /b
 	upTo := func(end int, more ...byte) []byte { return append(slices.Clone(good[:end]), more...) }
 	withClass := func(visitClass class) []byte { return append([]byte{sessionVersion, byte(visitClass)}, good[2:]...) }
-	withLast := func(last int64) []byte {
-		return encodeSession(session{class: humanVisits, host: "h", visits: []visit{{exit: "/b", last: last}}})
-	}
+	withLast := func(last ...byte) []byte { return append(upTo(4, last...), good[5:]...) }
 
 	for name, encoded := range map[string][]byte{
 		"empty":                {},
@@ -99,8 +121,8 @@ func TestSessionCodec(t *testing.T) {
 		"exit too long":        upTo(5, 9, '/', 'b'),
 		"exit a byte too long": upTo(5, 2, '/'),
 		"trailing byte":        upTo(len(good), 0),
-		"before year 1":        withLast(firstVisitTime - 1),
-		"after year 9999":      withLast(lastVisitTime + 1),
+		"before year 1":        withLast(0x81, 0xdc, 0x8f, 0xf9, 0xce, 0x03), // a second before firstVisitTime
+		"after year 9999":      withLast(0x80, 0x86, 0xa2, 0xff, 0xdf, 0x0e), // a second after lastVisitTime
 	} {
 		if _, ok := decodeSession(encoded); ok {
 			t.Errorf("%s %x: decoded", name, encoded)
@@ -178,8 +200,8 @@ func TestAddPage(t *testing.T) {
 		},
 	} {
 		tallies := map[string]tally{}
-		clientSession := session{class: humanVisits, host: "h", visits: slices.Clone(tc.visits)}
-		event := sessEvent{at: tc.page, class: humanVisits, client: "c", host: "h", path: "/p"}
+		clientSession := session{class: correctHuman, host: "h", visits: slices.Clone(tc.visits)}
+		event := sessEvent{at: tc.page, class: correctHuman, client: "c", host: "h", path: "/p"}
 		addPage(&clientSession, event, batch, tallies)
 
 		if !reflect.DeepEqual(clientSession.visits, tc.want) {
@@ -197,8 +219,8 @@ func TestAddPage(t *testing.T) {
 func TestAddPageZone(t *testing.T) {
 	tallies := map[string]tally{}
 	ahead := time.FixedZone("UTC+13", 13*60*60)
-	clientSession := session{class: humanVisits, host: "h"}
-	event := sessEvent{at: base.Add(-time.Hour).In(ahead), class: humanVisits, client: "c", host: "h", path: "/p"}
+	clientSession := session{class: correctHuman, host: "h"}
+	event := sessEvent{at: base.Add(-time.Hour).In(ahead), class: correctHuman, client: "c", host: "h", path: "/p"}
 	addPage(&clientSession, event, batchIn(time.UTC, DefaultOptions()), tallies)
 
 	for _, key := range [][]byte{
@@ -236,7 +258,7 @@ func TestEndVisits(t *testing.T) {
 		{"another host, before 1970", "q", old, old - 2*hour, false},
 	} {
 		tallies := map[string]tally{}
-		clientSession := session{class: humanVisits, host: tc.host, visits: []visit{{"/p", tc.last}}}
+		clientSession := session{class: correctHuman, host: tc.host, visits: []visit{{"/p", tc.last}}}
 		newest := newestPages{all: tc.newest, byHost: map[string]int64{"h": tc.newest}}
 		ended := endVisits(&clientSession, newest, batch, tallies)
 
@@ -251,10 +273,10 @@ func TestEndVisits(t *testing.T) {
 func TestEndVisit(t *testing.T) {
 	tallies := map[string]tally{}
 	ahead := time.FixedZone("UTC+13", 13*60*60)
-	endVisit(tallies, session{class: humanVisits, host: "h"}, visit{"/p", base.Add(-time.Hour).Unix()}, ahead)
+	endVisit(tallies, session{class: correctHuman, host: "h"}, visit{"/p", base.Add(-time.Hour).Unix()}, ahead)
 
 	key := string(dimKey(tagExit, "h", base.Format("200601"), "/p"))
-	if want := map[string]tally{key: {{humanVisits, Counts{Visits: 1}}}}; !reflect.DeepEqual(tallies, want) {
+	if want := map[string]tally{key: {{correctHuman, Counts{Visits: 1}}}}; !reflect.DeepEqual(tallies, want) {
 		t.Errorf("exits = %+v, want %+v", tallies, want)
 	}
 }

@@ -22,7 +22,6 @@
 package kvstore
 
 import (
-	"fmt"
 	"os"
 	"testing"
 )
@@ -104,28 +103,5 @@ func TestPlainZone(t *testing.T) {
 		if got := plainZone(zone); got != want {
 			t.Errorf("plainZone(%q) = %q, want %q", zone, got, want)
 		}
-	}
-}
-
-// Each read of a snapshot with no View panics.
-func TestSnapshotOutsideView(t *testing.T) {
-	snapshot := &Snapshot{}
-
-	for name, read := range map[string]func(){
-		"Totals":    func() { _, _ = snapshot.Totals("h", "2000", Filter{}) },
-		"Series":    func() { _, _ = snapshot.Series("h", Days, "2000", Filter{}) },
-		"Breakdown": func() { _ = snapshot.Breakdown("h", "2000", Filter{}, discard, URLs) },
-		"Hosts":     func() { _, _ = snapshot.Hosts() },
-		"Unique":    func() { _, _ = snapshot.Unique("2000", Filter{}, "h") },
-	} {
-		func() {
-			defer func() {
-				if got, want := fmt.Sprint(recover()), "kvstore: snapshot read outside its View"; got != want {
-					t.Errorf("%s panicked with %q, want %q", name, got, want)
-				}
-			}()
-
-			read()
-		}()
 	}
 }

@@ -60,8 +60,9 @@ func TestSink(t *testing.T) {
 }
 
 // Breakdown refuses an unknown dimension, the zero value included, even after a known one or with a bad period, and a
-// call with none.
-func TestBadDimension(t *testing.T) {
+// call with none. It also refuses a day, a period that is not a year, a month or a day and a filter with an unknown
+// value, and panics outside a View.
+func TestBreakdownRefuses(t *testing.T) {
 	snapshot := &Snapshot{}
 
 	for _, dimension := range []Dimension{0, math.MaxUint8} {
@@ -80,13 +81,22 @@ func TestBadDimension(t *testing.T) {
 	if err := snapshot.Breakdown("h", "2000", Filter{}, discard); !errors.Is(err, errNoDimension) {
 		t.Errorf("Breakdown of no dimension: err = %v, want errNoDimension", err)
 	}
-}
-
-// Breakdown refuses a day.
-func TestBreakdownDay(t *testing.T) {
-	snapshot := &Snapshot{}
 
 	if err := snapshot.Breakdown("h", "2000-01-01", Filter{}, discard, URLs); !errors.Is(err, errDayBreakdown) {
 		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
+	}
+
+	if err := snapshot.Breakdown("h", "2000-13", Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
+		t.Errorf("Breakdown of the month 13: err = %v, want errBadPeriod", err)
+	}
+
+	err := snapshot.Breakdown("h", "2000", Filter{Kind: FileKind + 1}, discard, URLs)
+	if !errors.Is(err, errBadFilter) {
+		t.Errorf("Breakdown with an unknown kind: err = %v, want errBadFilter", err)
+	}
+
+	got := panicOf(func() { _ = snapshot.Breakdown("h", "2000", Filter{}, discard, URLs) })
+	if got != outsideView {
+		t.Errorf("Breakdown outside a View panicked with %q, want %q", got, outsideView)
 	}
 }

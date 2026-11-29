@@ -26,9 +26,12 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
+// A key holds each part after its length, a uvarint, so parts split at other points give another key, and it starts
+// with the key of its leading parts.
 func TestEncKey(t *testing.T) {
 	if bytes.Equal(encKey("a\x01b"), encKey("a", "b")) {
 		t.Error("a part holding a length byte collides with two parts")
@@ -44,6 +47,11 @@ func TestEncKey(t *testing.T) {
 
 	if got, want := encKey("", "ab"), []byte{0, 2, 'a', 'b'}; !bytes.Equal(got, want) {
 		t.Errorf("encKey = %x, want %x", got, want)
+	}
+
+	long := strings.Repeat("h", 200)
+	if got, want := encKey(long), []byte("\xc8\x01"+long); !bytes.Equal(got, want) {
+		t.Errorf("encKey of 200 bytes starts with %x, want the length in two bytes, c801", got[:2])
 	}
 }
 
@@ -82,25 +90,51 @@ func TestTallyAdd(t *testing.T) {
 	}
 }
 
-func TestTallyRoundTrip(t *testing.T) {
-	for _, tl := range []tally{
-		{{0, Counts{}}},
-		{{1, Counts{4, 2, 3, 1, 5}}, {numClasses - 1, Counts{HitBandwidth: 9}}},
-		{{2, Counts{math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64}}},
-	} {
-		got, err := decodeTally(encodeTally(tl))
-		if err != nil || !reflect.DeepEqual(got, tl) {
-			t.Errorf("round trip of %+v = %+v, %v", tl, got, err)
+// Tallies and their encodings.
+var encodedTallies = []struct {
+	counters tally
+	encoded  []byte
+}{
+	{tally{{0, Counts{}}}, []byte{countVersion, 0, 0, 0, 0, 0, 0}},
+	{
+		tally{{1, Counts{4, 2, 3, 1, 5}}, {numClasses - 1, Counts{HitBandwidth: 9}}},
+		[]byte{countVersion, 1, 4, 2, 3, 1, 5, numClasses - 1, 9, 0, 0, 0, 0},
+	},
+	{
+		tally{{2, Counts{math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64}}},
+		append(
+			[]byte{countVersion, 2}, bytes.Repeat([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, 5)...,
+		),
+	},
+}
+
+// A tally is written as its format version and then, for each class, its byte and one uvarint per counter.
+func TestEncodeTally(t *testing.T) {
+	for _, tc := range encodedTallies {
+		if got := encodeTally(tc.counters); !bytes.Equal(got, tc.encoded) {
+			t.Errorf("encodeTally(%+v) = %x, want %x", tc.counters, got, tc.encoded)
 		}
 	}
 }
 
-func TestDecodeTallyErrors(t *testing.T) {
+// A written tally is read with its classes and counters, up to math.MaxInt64.
+func TestDecodeTally(t *testing.T) {
+	for _, tc := range encodedTallies {
+		got, err := decodeTally(tc.encoded)
+		if err != nil || !reflect.DeepEqual(got, tc.counters) {
+			t.Errorf("decodeTally(%x) = %+v, %v; want %+v", tc.encoded, got, err, tc.counters)
+		}
+	}
+}
+
+// A value of another format, with no class, an unknown one or classes out of order, with a counter missing, cut or over
+// math.MaxInt64, or with more pages than hits or more page bytes than bytes is refused.
+func TestDecodeTallyRefuses(t *testing.T) {
 	// The page bytes overflow: as an int64 they would be -1, which no other check refuses.
 	maxUint := append([]byte{countVersion, 0, 0, 0}, bytes.Repeat([]byte{0xff}, 9)...)
 	maxUint = append(maxUint, 0x01, 0, 0)
 
-	for name, b := range map[string][]byte{
+	for name, encoded := range map[string][]byte{
 		"empty":            {},
 		"no class":         {countVersion},
 		"version 0":        {0, 0, 0, 0, 0, 0, 0},
@@ -115,8 +149,8 @@ func TestDecodeTallyErrors(t *testing.T) {
 		"pages over hits":  {countVersion, 0, 0, 1, 0, 2, 0},
 		"page bytes over":  {countVersion, 0, 1, 0, 2, 0, 0},
 	} {
-		if _, err := decodeTally(b); !errors.Is(err, errBadValue) {
-			t.Errorf("%s %x: err = %v, want errBadValue", name, b, err)
+		if _, err := decodeTally(encoded); !errors.Is(err, errBadValue) {
+			t.Errorf("%s %x: err = %v, want errBadValue", name, encoded, err)
 		}
 	}
 }

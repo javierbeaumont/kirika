@@ -26,6 +26,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
@@ -97,8 +98,11 @@ func TestFlushAdds(t *testing.T) {
 	}
 }
 
-// A corrupt stored value fails every read of it, and a flush onto it writes nothing and keeps the batch.
-func TestCorruptValue(t *testing.T) {
+// Returns a store with corrupt values: for the host bad, its day and a path after two readable ones; for the host
+// first, the first path of its month.
+func corruptStore(t *testing.T) *DB {
+	t.Helper()
+
 	db := openStore(t)
 	putRaw(t, db, bktAgg, timeKey(tagDay, "bad", base.Format("20060102")), []byte{0})
 	putRaw(t, db, bktAgg, dimKey(tagURL, "bad", base.Format("200601"), "/"), []byte{0})
@@ -109,43 +113,24 @@ func TestCorruptValue(t *testing.T) {
 		putRaw(t, db, bktAgg, key, encodeTally(tally{{0, Counts{Hits: 1}}}))
 	}
 
-	err := db.View(func(snapshot *Snapshot) error {
-		if _, err := snapshot.Totals("bad", "2000", Filter{}); !errors.Is(err, errBadValue) {
-			t.Errorf("Totals: err = %v, want errBadValue", err)
-		}
+	return db
+}
 
-		if _, err := snapshot.Series("bad", Days, "2000", Filter{}); !errors.Is(err, errBadValue) {
-			t.Errorf("Series: err = %v, want errBadValue", err)
-		}
-
-		var yielded []string
-
-		err := snapshot.Breakdown("bad", "2000", Filter{}, func(value string, _ []Counts) {
-			yielded = append(yielded, value)
-		}, URLs)
-		if !errors.Is(err, errBadValue) || !reflect.DeepEqual(yielded, []string{"+"}) {
-			t.Errorf("Breakdown: err = %v after %q, want errBadValue after the first value", err, yielded)
-		}
-
-		err = snapshot.Breakdown("first", "2000", Filter{}, func(string, []Counts) {
-			t.Error("Breakdown of a month whose first value is corrupt called yield")
-		}, URLs)
-		if !errors.Is(err, errBadValue) {
-			t.Errorf("Breakdown of a month whose first value is corrupt: err = %v, want errBadValue", err)
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Errorf("View: %v", err)
-	}
-
+// Returns a batch of db with a page of the host good from a client, a page of the host bad and a log state.
+func batchOnBad(db *DB) *Batch {
 	batch := db.NewBatch(DefaultOptions())
 	batch.Apply(from(ip(0), page("good", "/", 200, 1, base)))
 	batch.Apply(page("bad", "/", 200, 1, base))
 	batch.SetState("/a.log", LogState{Offset: 1})
 
-	if _, err := db.Flush(batch); !errors.Is(err, errBadValue) {
+	return batch
+}
+
+// A flush onto a corrupt stored value fails and writes nothing of the batch: no counter, client or log state.
+func TestFlushCorrupt(t *testing.T) {
+	db := corruptStore(t)
+
+	if _, err := db.Flush(batchOnBad(db)); !errors.Is(err, errBadValue) {
 		t.Fatalf("Flush: err = %v, want errBadValue", err)
 	}
 
@@ -159,6 +144,17 @@ func TestCorruptValue(t *testing.T) {
 
 	if state, ok := logState(t, db, "/a.log"); ok {
 		t.Errorf("log state after the failed flush = %+v, want none", state)
+	}
+}
+
+// A flush that failed on a corrupt stored value keeps the batch: once the value is repaired, a flush writes its
+// counters, clients and log states.
+func TestFlushAfterRepair(t *testing.T) {
+	db := corruptStore(t)
+	batch := batchOnBad(db)
+
+	if _, err := db.Flush(batch); !errors.Is(err, errBadValue) {
+		t.Fatalf("Flush: err = %v, want errBadValue", err)
 	}
 
 	repaired := encodeTally(tally{{0, Counts{}}})
@@ -179,5 +175,37 @@ func TestCorruptValue(t *testing.T) {
 
 	if got, ok := logState(t, db, "/a.log"); !ok || got != (LogState{Offset: 1}) {
 		t.Errorf("log state after the repair = %+v, %v; want offset 1", got, ok)
+	}
+}
+
+// What a flush stores and a read gives follows a daylight saving change: in Madrid, two hits in the hour the clock
+// repeats on the last Sunday of October, and none in the hour it skips on the last Sunday of March.
+func TestDaylightSavingStored(t *testing.T) {
+	db := openStoreIn(t, "Europe/Madrid")
+
+	back, forward := base.AddDate(0, 9, 28), base.AddDate(0, 2, 25)
+
+	var events []logparse.Event
+	for _, hour := range []time.Time{back, back.Add(time.Hour), forward, forward.Add(time.Hour)} {
+		events = append(events, page("h", "/", 200, 1, hour.Add(30*time.Minute)))
+	}
+
+	flush(t, db, events...)
+
+	for _, tc := range []struct {
+		day   time.Time
+		hours map[string]int64
+	}{
+		{back, map[string]int64{"02": 2}},
+		{forward, map[string]int64{"01": 1, "03": 1}},
+	} {
+		got := map[string]int64{}
+		for _, point := range series(t, db, "h", Hours, tc.day.Format("2006-01-02"), Filter{}) {
+			got[point.At[len("YYYYMMDD"):]] = point.Hits
+		}
+
+		if !reflect.DeepEqual(got, tc.hours) {
+			t.Errorf("hits per hour of %s = %v, want %v", tc.day.Format("January"), got, tc.hours)
+		}
 	}
 }

@@ -102,15 +102,16 @@ func storePath(t *testing.T) string {
 	return path
 }
 
+// Open creates the store file for its owner alone, with its buckets and its schema version.
 func TestOpen(t *testing.T) {
 	path := storePath(t)
 
-	fi, err := os.Stat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
 
-	if perm := fi.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Errorf("mode = %o, want 600", perm)
 	}
 
@@ -128,8 +129,8 @@ func TestOpen(t *testing.T) {
 			}
 		}
 
-		if v := tx.Bucket(bktMeta).Get(metaSchema); !bytes.Equal(v, []byte{schemaVersion}) {
-			t.Errorf("schema = %x, want %x", v, schemaVersion)
+		if schema := tx.Bucket(bktMeta).Get(metaSchema); !bytes.Equal(schema, []byte{schemaVersion}) {
+			t.Errorf("schema = %x, want %x", schema, schemaVersion)
 		}
 
 		return nil
@@ -139,6 +140,7 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+// Open fails on a directory, on a path in a missing one and on a file that is no bbolt file.
 func TestOpenErrors(t *testing.T) {
 	dir := t.TempDir()
 
@@ -440,17 +442,18 @@ func openZone(t *testing.T, path, zone string) (location, replaced string, err e
 	return db.Location().String(), db.ReplacedZone(), nil
 }
 
-// A new store keeps the configured zone, else the system's. Reopened, it keeps that zone until another is configured,
-// which replaces it. Local, localtime or a zone the system does not know is refused, whether configured, stored or the
-// system's, and never kept; a configured zone replaces such a stored one.
-func TestOpenZone(t *testing.T) {
-	refused := []string{"Local", "localtime", "Nowhere/Nothing"}
-	// Reports whether err refuses zone as it should: as each run's zone, unless the system does not know it.
-	refuses := func(zone string, err error) bool {
-		return err != nil && (zone == "Nowhere/Nothing" || errors.Is(err, errLocalZone))
-	}
+// Zones Open refuses: each run's own, and one the system does not know.
+var refusedZones = []string{"Local", "localtime", "Nowhere/Nothing"}
 
-	for _, zone := range refused {
+// Reports whether err refuses zone as it should: with errLocalZone, or with any error when the system does not know it.
+func refuses(zone string, err error) bool {
+	return err != nil && (zone == "Nowhere/Nothing" || errors.Is(err, errLocalZone))
+}
+
+// A new store with no zone configured takes the environment's, and is refused when that is Local, localtime or a zone
+// the system does not know.
+func TestOpenZoneEnvironment(t *testing.T) {
+	for _, zone := range refusedZones {
 		t.Setenv("TZ", zone)
 
 		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); !refuses(zone, err) {
@@ -460,15 +463,39 @@ func TestOpenZone(t *testing.T) {
 
 	t.Setenv("TZ", "America/Sao_Paulo")
 
+	if got, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); got != "America/Sao_Paulo" {
+		t.Errorf("new store, no zone: %q, %v; want the system's America/Sao_Paulo", got, err)
+	}
+}
+
+// A new store keeps the configured zone over the environment's. Local, localtime or a zone the system does not know is
+// refused and never kept: with no zone configured, the store then takes the environment's.
+func TestOpenZoneConfigured(t *testing.T) {
+	t.Setenv("TZ", "America/Sao_Paulo")
+
 	path := filepath.Join(t.TempDir(), "kirika.db")
-	for _, zone := range refused {
+	for _, zone := range refusedZones {
 		if _, _, err := openZone(t, path, zone); !refuses(zone, err) {
 			t.Errorf("configured zone %s: err = %v", zone, err)
 		}
 	}
 
 	if got, _, err := openZone(t, path, ""); got != "America/Sao_Paulo" {
-		t.Errorf("new store, no zone: %q, %v; want the system's America/Sao_Paulo", got, err)
+		t.Errorf("no zone after the refused ones: %q, %v; want the system's America/Sao_Paulo", got, err)
+	}
+
+	if got, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), "UTC"); got != "UTC" {
+		t.Errorf("new store in UTC: %q, %v; want UTC over the system's", got, err)
+	}
+}
+
+// A reopened store keeps its zone, whatever the environment's, until another is configured, which replaces it.
+func TestOpenZoneStored(t *testing.T) {
+	t.Setenv("TZ", "America/Sao_Paulo")
+
+	path := filepath.Join(t.TempDir(), "kirika.db")
+	if got, _, err := openZone(t, path, ""); got != "America/Sao_Paulo" {
+		t.Fatalf("new store, no zone: %q, %v; want the system's America/Sao_Paulo", got, err)
 	}
 
 	t.Setenv("TZ", "Africa/Nairobi")
@@ -486,12 +513,13 @@ func TestOpenZone(t *testing.T) {
 				reopen.zone, got, replaced, err, reopen.want, reopen.replaced)
 		}
 	}
+}
 
-	if got, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), "UTC"); got != "UTC" {
-		t.Errorf("new store in UTC: %q, %v; want UTC over the system's", got, err)
-	}
+// A stored zone that is Local, localtime or one the system does not know is refused, and a configured zone replaces it.
+func TestOpenZoneStoredRefused(t *testing.T) {
+	path := storePath(t)
 
-	for _, zone := range refused {
+	for _, zone := range refusedZones {
 		setMeta(t, path, metaZone, []byte(zone))
 
 		if _, _, err := openZone(t, path, ""); !refuses(zone, err) {
@@ -520,14 +548,30 @@ func TestOpenSystemZone(t *testing.T) {
 	}
 }
 
-// A zone of the tz database's posix/ or right/ copies counts without that prefix, whether configured, stored or the
-// system's. Either prefix alone is refused.
-func TestOpenPlainZone(t *testing.T) {
+// The environment's zone, when of the tz database's posix/ or right/ copies, counts without that prefix. Either prefix
+// alone is refused.
+func TestOpenPlainZoneEnvironment(t *testing.T) {
 	t.Setenv("TZ", "/usr/share/zoneinfo/right/Africa/Nairobi")
 
-	path := filepath.Join(t.TempDir(), "kirika.db")
-	if got, _, err := openZone(t, path, ""); got != "Africa/Nairobi" {
+	if got, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); got != "Africa/Nairobi" {
 		t.Errorf("system zone right/Africa/Nairobi: %q, %v; want Africa/Nairobi", got, err)
+	}
+
+	for _, zone := range []string{"posix/", "right/"} {
+		t.Setenv("TZ", "/usr/share/zoneinfo/"+zone)
+
+		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); err == nil {
+			t.Errorf("system zone %s: no error", zone)
+		}
+	}
+}
+
+// A configured zone of the tz database's posix/ or right/ copies counts without that prefix, in a new store and in one
+// that already counts in it. Either prefix alone is refused.
+func TestOpenPlainZoneConfigured(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kirika.db")
+	if _, _, err := openZone(t, path, "Africa/Nairobi"); err != nil {
+		t.Fatalf("new store in Africa/Nairobi: %v", err)
 	}
 
 	for _, zone := range []string{"posix/Africa/Nairobi", "right/Africa/Nairobi"} {
@@ -541,6 +585,16 @@ func TestOpenPlainZone(t *testing.T) {
 		t.Errorf("new store in posix/America/Sao_Paulo: %q, %v; want America/Sao_Paulo", got, err)
 	}
 
+	for _, zone := range []string{"posix/", "right/"} {
+		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), zone); err == nil {
+			t.Errorf("new store in %s: no error", zone)
+		}
+	}
+}
+
+// A stored zone of the tz database's posix/ or right/ copies counts without that prefix, and the same zone configured,
+// with the prefix or not, does not replace it.
+func TestOpenPlainZoneStored(t *testing.T) {
 	stored := storePath(t)
 	setMeta(t, stored, metaZone, []byte("right/Africa/Nairobi"))
 
@@ -550,20 +604,9 @@ func TestOpenPlainZone(t *testing.T) {
 				"want Africa/Nairobi, replacing none", zone, got, replaced, err)
 		}
 	}
-
-	for _, zone := range []string{"posix/", "right/"} {
-		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), zone); err == nil {
-			t.Errorf("new store in %s: no error", zone)
-		}
-
-		t.Setenv("TZ", "/usr/share/zoneinfo/"+zone)
-
-		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); err == nil {
-			t.Errorf("system zone %s: no error", zone)
-		}
-	}
 }
 
+// The text of a file is read whole, and a missing file is an error.
 func TestReadText(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timezone")
 	if err := os.WriteFile(path, []byte("America/Halifax\n"), 0o600); err != nil {
@@ -637,20 +680,23 @@ func TestViewEnds(t *testing.T) {
 		t.Fatalf("View: %v", err)
 	}
 
-	defer func() {
-		if got, want := recover(), "kvstore: snapshot read outside its View"; got != want {
-			t.Errorf("Hosts after View panicked with %v, want %q", got, want)
-		}
-	}()
-
-	_, _ = kept.Hosts()
+	if got := panicOf(func() { _, _ = kept.Hosts() }); got != outsideView {
+		t.Errorf("Hosts after View panicked with %q, want %q", got, outsideView)
+	}
 }
 
-// Returns a store in a fresh directory, closed when the test ends.
+// Returns a store in UTC in a fresh directory, closed when the test ends.
 func openStore(t *testing.T) *DB {
 	t.Helper()
 
-	db, err := Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
+	return openStoreIn(t, "UTC")
+}
+
+// Returns a store in zone in a fresh directory, closed when the test ends.
+func openStoreIn(t *testing.T, zone string) *DB {
+	t.Helper()
+
+	db, err := Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, zone)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

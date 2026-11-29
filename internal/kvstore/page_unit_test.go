@@ -26,6 +26,8 @@ import (
 	"testing"
 )
 
+// The extension is the word characters of any script after the last dot, in lowercase and with its escapes decoded;
+// anything else there leaves the path with none.
 func TestExtension(t *testing.T) {
 	for path, want := range map[string]string{
 		"":               "",
@@ -74,13 +76,25 @@ func TestExtensionLength(t *testing.T) {
 	}
 }
 
-// Checks the default rule: no extension, or an unknown one, is a page; a file type is not.
+// The file types the tests of isPage and notPageSet name.
+var namedFileTypes = []string{
+	"appimage", "atom", "avif", "css", "dll", "env", "exe", "flatpak", "flatpakref", "gz", "heic", "htaccess", "js",
+	"json", "m3u8", "map", "mjs", "mp4", "otf", "pdf", "png", "rpm", "sha1", "sha256", "sig", "snap", "sql", "torrent",
+	"ts", "ttf", "txt", "wasm", "webmanifest", "woff2", "xml", "yml", "zst",
+}
+
+// A path with no extension, or with one that the set does not hold, is a page, and one with an extension of the set is
+// not. The extension is the one after the last dot, in any letter case.
 func TestIsPage(t *testing.T) {
-	notPage := notPageSet(nil, nil)
+	notPage := map[string]bool{}
+	for _, fileType := range namedFileTypes {
+		notPage[fileType] = true
+	}
 
 	for path, want := range map[string]bool{
 		"":                 true,
 		"/":                true,
+		"/blog/post":       true,
 		"/blog/post-1":     true,
 		"/v1.2":            true,
 		"/index.html":      true,
@@ -131,16 +145,30 @@ func TestIsPage(t *testing.T) {
 	}
 }
 
-// NotPages adds to the file types and Pages takes from both, in any letter case. Neither reaches another set.
+// The set holds the file types by default, and neither html, php nor a number. NotPages adds to the file types and
+// Pages takes from both, in any letter case. Neither reaches another set.
 func TestNotPageSet(t *testing.T) {
-	notPage := notPageSet([]string{"ACTION", "Txt", "\u00d1"}, []string{"JSON", "txt"})
+	notPage := notPageSet(nil, nil)
 
-	for path, want := range map[string]bool{
-		"/save.action": false, "/data.json": true, "/notes.txt": true, "/app.css": false, "/blog/post": true,
-		"/a.\u00f1": false,
+	for _, fileType := range namedFileTypes {
+		if !notPage[fileType] {
+			t.Errorf("the default set does not hold %q", fileType)
+		}
+	}
+
+	for _, pageType := range []string{"", "2", "html", "php"} {
+		if notPage[pageType] {
+			t.Errorf("the default set holds %q", pageType)
+		}
+	}
+
+	notPage = notPageSet([]string{"ACTION", "Txt", "\u00d1"}, []string{"JSON", "txt"})
+
+	for extension, want := range map[string]bool{
+		"": false, "action": true, "css": true, "json": false, "txt": false, "\u00f1": true,
 	} {
-		if got := isPage(path, notPage); got != want {
-			t.Errorf("isPage(%q) = %v, want %v", path, got, want)
+		if got := notPage[extension]; got != want {
+			t.Errorf("the set with both lists holds %q = %v, want %v", extension, got, want)
 		}
 	}
 
@@ -193,10 +221,11 @@ func TestCutAt(t *testing.T) {
 	}
 }
 
+// A change to the options returned does not reach the defaults.
 func TestDefaultOptions(t *testing.T) {
-	o := DefaultOptions()
-	o.IndexPages[0] = "x"
-	o.ValidCodes[0] = 0
+	options := DefaultOptions()
+	options.IndexPages[0] = "x"
+	options.ValidCodes[0] = 0
 
 	if defaults := DefaultOptions(); defaults.IndexPages[0] == "x" || defaults.ValidCodes[0] == 0 {
 		t.Errorf("a change to the returned options reached the defaults: %+v", defaults)

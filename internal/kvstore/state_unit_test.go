@@ -30,32 +30,58 @@ import (
 	"testing"
 )
 
-func TestStateCodec(t *testing.T) {
-	for _, s := range []LogState{
-		{},
-		{Line: -1, Offset: -1, Sum: [8]byte{1}},
-		{Line: 7, Offset: 300},
-		{Line: math.MaxInt64, Offset: math.MaxInt64, Sum: [8]byte{0xff, 0, 0, 0, 0, 0, 0, 0xff}},
-	} {
-		if got, ok := decodeState(encodeState(s)); !ok || got != s {
-			t.Errorf("round trip of %+v = %+v, %v", s, got, ok)
+// Log states and their encodings.
+var encodedStates = []struct {
+	state   LogState
+	encoded []byte
+}{
+	{LogState{}, []byte{stateVersion, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Line: -1, Offset: -1, Sum: [8]byte{1}}, []byte{stateVersion, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Line: 7, Offset: 300}, []byte{stateVersion, 14, 0xd8, 0x04, 0, 0, 0, 0, 0, 0, 0, 0}},
+	{
+		LogState{Line: math.MaxInt64, Offset: math.MaxInt64, Sum: [8]byte{0xff, 0, 0, 0, 0, 0, 0, 0xff}},
+		[]byte{
+			stateVersion, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xfe, 0xff, 0xff, 0xff, 0xff,
+			0xff, 0xff, 0xff, 0xff, 0x01, 0xff, 0, 0, 0, 0, 0, 0, 0xff,
+		},
+	},
+}
+
+// A log state is written as its format version, its line and its offset as varints, then its checksum.
+func TestEncodeState(t *testing.T) {
+	for _, tc := range encodedStates {
+		if got := encodeState(tc.state); !bytes.Equal(got, tc.encoded) {
+			t.Errorf("encodeState(%+v) = %x, want %x", tc.state, got, tc.encoded)
 		}
 	}
+}
 
-	good := encodeState(LogState{Line: 7, Offset: 300, Sum: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}})
+// A written log state is read with its checksum and with its line and its offset, negative or up to math.MaxInt64.
+func TestDecodeState(t *testing.T) {
+	for _, tc := range encodedStates {
+		if got, ok := decodeState(tc.encoded); !ok || got != tc.state {
+			t.Errorf("decodeState(%x) = %+v, %v; want %+v", tc.encoded, got, ok, tc.state)
+		}
+	}
+}
 
-	for name, b := range map[string][]byte{
+// A value of another format, with a line cut or too long, with an offset cut or missing, or with a checksum of another
+// size reads as no log state.
+func TestDecodeStateRefuses(t *testing.T) {
+	good := []byte{stateVersion, 14, 0xd8, 0x04, 1, 2, 3, 4, 5, 6, 7, 8} // line 7, offset 300 and a checksum
+
+	for name, encoded := range map[string][]byte{
 		"empty":          {},
 		"version 0":      append([]byte{0}, good[1:]...),
 		"cut line":       append([]byte{stateVersion}, bytes.Repeat([]byte{0x80}, 8)...),
 		"line overflow":  append([]byte{stateVersion}, bytes.Repeat([]byte{0xff}, 11)...),
-		"cut offset":     append([]byte{stateVersion, good[1]}, bytes.Repeat([]byte{0x80}, 8)...),
-		"no offset":      append([]byte{stateVersion, good[1]}, good[len(good)-8:]...),
+		"cut offset":     append([]byte{stateVersion, 14}, bytes.Repeat([]byte{0x80}, 8)...),
+		"no offset":      {stateVersion, 14, 1, 2, 3, 4, 5, 6, 7, 8},
 		"short checksum": good[:len(good)-1],
 		"trailing byte":  append(bytes.Clone(good), 0),
 	} {
-		if _, ok := decodeState(b); ok {
-			t.Errorf("%s %x: decoded", name, b)
+		if _, ok := decodeState(encoded); ok {
+			t.Errorf("%s %x: decoded", name, encoded)
 		}
 	}
 }
@@ -67,7 +93,8 @@ func TestWriteState(t *testing.T) {
 		state[fmt.Sprintf("/log%02d", i)] = LogState{Line: int64(i)}
 	}
 
-	bucket := &fakeBucket{stored: map[string][]byte{"/log05": encodeState(LogState{Line: 99})}}
+	// The stored state is of line 99, and the one put in its place of line 5.
+	bucket := &fakeBucket{stored: map[string][]byte{"/log05": {stateVersion, 0xc6, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0}}}
 	if err := writeState(bucket, state); err != nil {
 		t.Fatalf("writeState: %v", err)
 	}
@@ -76,8 +103,9 @@ func TestWriteState(t *testing.T) {
 		t.Errorf("puts = %q, want the 64 paths in order", bucket.puts)
 	}
 
-	if got, ok := decodeState(bucket.stored["/log05"]); !ok || got.Line != 5 {
-		t.Errorf("/log05 = %+v, %v; want line 5", got, ok)
+	want := []byte{stateVersion, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	if got := bucket.stored["/log05"]; !bytes.Equal(got, want) {
+		t.Errorf("/log05 = %x, want %x, of line 5", got, want)
 	}
 
 	failing := &fakeBucket{failKey: "/log10", stored: map[string][]byte{}}

@@ -41,6 +41,7 @@ func near(got uint64, want int) bool {
 	return math.Abs(float64(got)-float64(want)) <= 0.05*float64(want)
 }
 
+// Returns the unique visitors of a host over a period under filter, failing the test on error.
 func unique(t *testing.T, db *DB, host, period string, filter Filter) uint64 {
 	t.Helper()
 
@@ -85,14 +86,22 @@ func TestUniqueFilters(t *testing.T) {
 	}
 }
 
-// Flushes merge into the stored sketch, and a year merges months that share clients.
-func TestUniqueMerges(t *testing.T) {
+// A flush merges its clients into the stored sketch of their month.
+func TestFlushMergesSketch(t *testing.T) {
+	db := openStore(t)
+	flush(t, db, visits("h", 0, 600, base)...)
+	flush(t, db, visits("h", 300, 900, base)...)
+
+	if got := unique(t, db, "h", "2000-01", Filter{}); !near(got, 900) {
+		t.Errorf("Unique after two flushes = %d, want about 900", got)
+	}
+}
+
+// Unique reads each month's sketch, and a year merges months that share clients.
+func TestUniqueMergesMonths(t *testing.T) {
 	db := openStore(t)
 	next := base.AddDate(0, 1, 0)
-
-	flush(t, db, visits("h", 0, 600, base)...)
-	flush(t, db, visits("h", 400, 1000, next)...)
-	flush(t, db, visits("h", 300, 900, base)...)
+	flush(t, db, append(visits("h", 0, 900, base), visits("h", 400, 1000, next)...)...)
 
 	for period, want := range map[string]int{"2000-01": 900, next.Format("2006-01"): 600, "2000": 1000} {
 		if got := unique(t, db, "h", period, Filter{}); !near(got, want) {
@@ -221,7 +230,7 @@ func TestSketchKeyed(t *testing.T) {
 		}
 
 		err := db.file.View(func(tx *bolt.Tx) error {
-			stored, ok := loadSketch(tx.Bucket(bktUniq).Get(uniqKey("h", tc.month.Format("200601"), humanVisits)))
+			stored, ok := loadSketch(tx.Bucket(bktUniq).Get(uniqKey("h", tc.month.Format("200601"), correctHuman)))
 			if !ok {
 				return errors.New("no stored sketch")
 			}
@@ -259,20 +268,31 @@ func flushClosed(t *testing.T, db *DB, evs ...logparse.Event) int {
 	return closedYearPages
 }
 
-// A year closes when the store counts a page dated in February of the next year or later, and a page of January closes
-// the years up to the one before last. A closed year's key is deleted, and so is a key with no year. A page of a closed
-// year, or of an older one that never had a key, then counts in all but the unique visitors, and the flush tells how
-// many of them have a client.
-func TestYearCloses(t *testing.T) {
+// Returns a store with pages from 100 clients in the year 2000 and in the next, and a key with no year.
+func twoYearStore(t *testing.T) *DB {
+	t.Helper()
+
 	db := openStore(t)
-	nextYear := base.AddDate(1, 0, 0)
-	flush(t, db, append(visits("h", 0, 100, base), visits("h", 0, 100, nextYear)...)...)
+	flush(t, db, append(visits("h", 0, 100, base), visits("h", 0, 100, base.AddDate(1, 0, 0))...)...)
 	putRaw(t, db, bktKeys, []byte("no year"), bytes.Repeat([]byte{1}, yearKeyLen))
+
+	return db
+}
+
+// A year closes when the store counts a page dated in February of the next year or later, and a page of January closes
+// the years up to the one before last. A closed year's key is deleted, and so is a key with no year.
+func TestYearCloses(t *testing.T) {
+	db := twoYearStore(t)
+	nextYear := base.AddDate(1, 0, 0)
 
 	flush(t, db, from(ip(0), page("h", "/", 200, 1, nextYear.AddDate(1, 0, 0))))
 
-	if storedYearKey(t, db, "2000") != nil || storedYearKey(t, db, "no year") != nil {
-		t.Error("a page of January two years on left the key of the year before last or a key with no year")
+	if storedYearKey(t, db, "2000") != nil {
+		t.Error("a page of January two years on left the key of the year before last")
+	}
+
+	if storedYearKey(t, db, "no year") != nil {
+		t.Error("a page of January two years on left a key with no year")
 	}
 
 	if storedYearKey(t, db, nextYear.Format("2006")) == nil {
@@ -284,6 +304,16 @@ func TestYearCloses(t *testing.T) {
 	if storedYearKey(t, db, nextYear.Format("2006")) != nil {
 		t.Error("a page of February left the key of the year before")
 	}
+}
+
+// A page of a closed year, or of an older one that never had a key, counts in all but the unique visitors and makes no
+// key, and the flush tells how many of them have a client.
+func TestClosedYearLatePages(t *testing.T) {
+	db := twoYearStore(t)
+	nextYear := base.AddDate(1, 0, 0)
+
+	flush(t, db, from(ip(0), page("h", "/", 200, 1, nextYear.AddDate(1, 0, 0))))
+	flush(t, db, from(ip(0), page("h", "/", 200, 1, nextYear.AddDate(1, 1, 0))))
 
 	before, beforeNext := unique(t, db, "h", "2000", Filter{}), unique(t, db, "h", nextYear.Format("2006"), Filter{})
 	late := append(visits("h", 100, 200, base),
@@ -352,12 +382,7 @@ func TestClosedYearStays(t *testing.T) {
 // With no year closed, a page of the year 0 in the store's zone, an hour into the year 1 in UTC, adds its client to the
 // unique visitors.
 func TestYearZeroOpen(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "America/New_York")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-
-	t.Cleanup(func() { closeStore(t, db) })
+	db := openStoreIn(t, "America/New_York")
 
 	yearOne := base.AddDate(-1999, 0, 0).Add(time.Hour)
 
@@ -396,12 +421,13 @@ func TestYearKeyReplaced(t *testing.T) {
 	}
 }
 
-// An unreadable stored sketch counts as empty, and the next flush replaces it.
-func TestUnreadableSketch(t *testing.T) {
-	dense := blob(t, hllPrecision, 20000)
-	key := uniqKey("h", base.Format("200601"), newClass(false, groupCorrect))
+// Returns stored values that are no sketch this build reads, by what is wrong with each.
+func unreadableSketches(t *testing.T) map[string][]byte {
+	t.Helper()
 
-	for name, b := range map[string][]byte{
+	dense := blob(t, hllPrecision, 20000)
+
+	return map[string][]byte{
 		"not a sketch":        []byte("not a sketch"),
 		"other precision":     blob(t, 14, 100),
 		"cut":                 dense[:len(dense)-1],
@@ -409,14 +435,30 @@ func TestUnreadableSketch(t *testing.T) {
 		"unknown version":     append([]byte{9}, dense[1:]...),
 		"unknown sparse flag": append(append([]byte(nil), dense[:3]...), append([]byte{2}, dense[4:]...)...),
 		"register too high":   append(bytes.Clone(dense[:len(dense)-1]), 64),
-	} {
+	}
+}
+
+// Unique counts an unreadable stored sketch as empty.
+func TestUniqueUnreadableSketch(t *testing.T) {
+	key := uniqKey("h", base.Format("200601"), newClass(false, groupCorrect))
+
+	for name, stored := range unreadableSketches(t) {
 		db := openStore(t)
-		putRaw(t, db, bktUniq, key, b)
+		putRaw(t, db, bktUniq, key, stored)
 
 		if got := unique(t, db, "h", "2000-01", Filter{}); got != 0 {
 			t.Errorf("%s: Unique = %d, want 0", name, got)
 		}
+	}
+}
 
+// A flush replaces an unreadable stored sketch with one of its own clients.
+func TestFlushReplacesUnreadableSketch(t *testing.T) {
+	key := uniqKey("h", base.Format("200601"), newClass(false, groupCorrect))
+
+	for name, stored := range unreadableSketches(t) {
+		db := openStore(t)
+		putRaw(t, db, bktUniq, key, stored)
 		flush(t, db, visits("h", 0, 300, base)...)
 
 		if got := unique(t, db, "h", "2000-01", Filter{}); !near(got, 300) {

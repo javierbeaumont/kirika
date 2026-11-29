@@ -94,6 +94,7 @@ func canonical(converted string) bool {
 	return true
 }
 
+// Reports whether octet is a hexadecimal digit in upper case.
 func upperHexDigit(octet byte) bool {
 	return '0' <= octet && octet <= '9' || 'A' <= octet && octet <= 'F'
 }

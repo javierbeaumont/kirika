@@ -34,6 +34,13 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
+// A sketch key is its host and its month, each after its length, and then its class as one byte.
+func TestUniqKey(t *testing.T) {
+	if got, want := uniqKey("h", "200001", 3), []byte("\x01h\x06200001\x03"); !bytes.Equal(got, want) {
+		t.Errorf("uniqKey = %q, want %q", got, want)
+	}
+}
+
 // Returns the number of clients the batch adds to each sketch, by key.
 func clientCounts(batch *Batch) map[string]uint64 {
 	out := map[string]uint64{}
@@ -110,6 +117,7 @@ func TestUniqueClasses(t *testing.T) {
 	}
 }
 
+// An IP address is keyed in its canonical text, a mapped IPv4 address as IPv4, and anything else in lowercase.
 func TestClientKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.0.2.1":            "192.0.2.1",
@@ -225,8 +233,9 @@ func TestWriteUnique(t *testing.T) {
 	}
 }
 
-// A day, an invalid period and an unknown filter value are errors.
-func TestUniqueErrors(t *testing.T) {
+// Unique refuses a day, a period that is not a year, a month or a day and a filter with an unknown value, and panics
+// outside a View.
+func TestUniqueRefuses(t *testing.T) {
 	snapshot := &Snapshot{}
 
 	for _, tc := range []struct {
@@ -242,20 +251,20 @@ func TestUniqueErrors(t *testing.T) {
 			t.Errorf("Unique(%q, %+v): err = %v, want %v", tc.period, tc.filter, err, tc.want)
 		}
 	}
+
+	if got := panicOf(func() { _, _ = snapshot.Unique("2000", Filter{}, "h") }); got != outsideView {
+		t.Errorf("Unique outside a View panicked with %q, want %q", got, outsideView)
+	}
 }
 
 // A client counts in the sketch of its page's month and year in the store's zone.
 func TestUniqueYear(t *testing.T) {
-	loc, err := time.LoadLocation("Asia/Kolkata")
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-
-	newYear := base.AddDate(1, 0, 0).Add(-5 * time.Hour) // a new year in Kolkata, still the old one in UTC
-	batch := batchIn(loc, DefaultOptions())
+	zone := time.FixedZone("UTC+5:30", 5*60*60+30*60)
+	newYear := base.AddDate(1, 0, 0).Add(-5 * time.Hour) // a new year in zone, still the old one in UTC
+	batch := batchIn(zone, DefaultOptions())
 	batch.Apply(from("192.0.2.1", page("h", "/", 200, 1, newYear)))
 
-	local := newYear.In(loc)
+	local := newYear.In(zone)
 	want := sketchID{newClass(false, groupCorrect), "h", local.Format("200601"), local.Year()}
 
 	if _, ok := batch.uniques[want]; !ok || len(batch.uniques) != 1 {

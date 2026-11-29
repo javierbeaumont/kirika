@@ -24,7 +24,6 @@ package kvstore
 import (
 	"errors"
 	"math"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -90,10 +89,10 @@ func TestVisits(t *testing.T) {
 	}
 }
 
-// Only correct pages take part in visits, with one session per client and audience: a browser and a bot on one address
-// make a visit each, and an error or a redirect makes none. Visits show with pages but not files, and under Status All
-// they equal Correct's.
-func TestVisitClasses(t *testing.T) {
+// Returns a store with a correct page from a browser and from a bot on one address, an error and a redirect.
+func visitClassStore(t *testing.T) *DB {
+	t.Helper()
+
 	db := openStore(t)
 
 	bot := req("h", "192.0.2.1", "/", base)
@@ -106,20 +105,26 @@ func TestVisitClasses(t *testing.T) {
 		from("192.0.2.3", page("h", "/moved", 301, 1, base)),
 	)
 
+	return db
+}
+
+// Only correct pages take part in visits, with one session per client and audience: a browser and a bot on one address
+// make a visit each, and an error or a redirect makes none. Under Status All the visits equal Correct's.
+func TestVisitClasses(t *testing.T) {
+	db := visitClassStore(t)
+
 	for _, tc := range []struct {
-		f    Filter
-		want int64
+		filter Filter
+		want   int64
 	}{
 		{Filter{}, 1},
 		{Filter{Audience: Bots}, 1},
 		{Filter{Audience: AllAudiences}, 2},
 		{Filter{Status: Errors}, 0},
 		{Filter{Status: AllStatuses}, 1},
-		{Filter{Kind: PageKind}, 1},
-		{Filter{Kind: FileKind}, 0},
 	} {
-		if got := totals(t, db, "h", "2000", tc.f).Visits; got != tc.want {
-			t.Errorf("visits with %+v = %d, want %d", tc.f, got, tc.want)
+		if got := totals(t, db, "h", "2000", tc.filter).Visits; got != tc.want {
+			t.Errorf("visits with %+v = %d, want %d", tc.filter, got, tc.want)
 		}
 	}
 
@@ -130,12 +135,7 @@ func TestVisitClasses(t *testing.T) {
 
 // A visit counts in the hour and month of the store's zone, and its exit in the month it ended there.
 func TestVisitZone(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "Asia/Kolkata")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-
-	t.Cleanup(func() { closeStore(t, db) })
+	db := openStoreIn(t, "Asia/Kolkata")
 
 	first := base.Add(-5*time.Hour - 30*time.Minute) // the first instant of 2000 in Kolkata
 	flush(t, db, req("h", "192.0.2.1", "/a", first), req("h", "192.0.2.2", "/b", first.Add(2*time.Hour)))
@@ -153,18 +153,6 @@ func TestVisitZone(t *testing.T) {
 	want = map[string]Counts{"/a": {Visits: 1}}
 	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("exit pages = %+v, want %+v", got, want)
-	}
-}
-
-// An entry page counts under the page kind and not the file kind.
-func TestEntryKind(t *testing.T) {
-	db := openStore(t)
-	flush(t, db, req("h", "192.0.2.1", "/a", at(1, 10)))
-
-	for filter, want := range map[Filter]int{{Kind: PageKind}: 1, {Kind: FileKind}: 0} {
-		if got := breakdown(t, db, "h", Entries, "2000-01", filter); len(got) != want {
-			t.Errorf("entry pages under %+v = %+v, want %d", filter, got, want)
-		}
 	}
 }
 
@@ -454,12 +442,12 @@ func TestVisitsOnce(t *testing.T) {
 // An unreadable session, as one of another format or at a time no log holds, counts as none, and the next flush deletes
 // it.
 func TestUnreadableSession(t *testing.T) {
-	farPast := encodeSession(session{class: humanVisits, host: "h", visits: []visit{{"/x", math.MinInt64}}})
+	farPast := encodeSession(session{class: correctHuman, host: "h", visits: []visit{{"/x", math.MinInt64}}})
 
 	for name, value := range map[string][]byte{"another format": {0}, "a time out of range": farPast} {
 		db := openStore(t)
-		putRaw(t, db, bktSess, idUnder(db.salt, "h", "192.0.2.1", humanVisits), value)
-		putRaw(t, db, bktSess, idUnder(db.salt, "h", "192.0.2.9", humanVisits), value)
+		putRaw(t, db, bktSess, idUnder(db.salt, "h", "192.0.2.1", correctHuman), value)
+		putRaw(t, db, bktSess, idUnder(db.salt, "h", "192.0.2.9", correctHuman), value)
 		flush(t, db, req("h", "192.0.2.1", "/", at(1, 10)))
 
 		if got := totals(t, db, "h", "2000-01", Filter{}).Visits; got != 1 {

@@ -29,10 +29,12 @@ import (
 	"time"
 )
 
+// Returns every host with data, as Hosts lists them.
 func hosts(db *DB) ([]Host, error) {
 	return viewed(db, (*Snapshot).Hosts)
 }
 
+// Returns a host's counters over a period under filter, failing the test on error.
 func totals(t *testing.T, db *DB, host, period string, filter Filter) Counts {
 	t.Helper()
 
@@ -44,6 +46,7 @@ func totals(t *testing.T, db *DB, host, period string, filter Filter) Counts {
 	return sum
 }
 
+// Returns a host's counters per step over a period under filter, failing the test on error.
 func series(t *testing.T, db *DB, host string, step Step, period string, filter Filter) []TimePoint {
 	t.Helper()
 
@@ -57,9 +60,11 @@ func series(t *testing.T, db *DB, host string, step Step, period string, filter 
 	return points
 }
 
-// Totals, Series and Breakdown read what a flush stored: a host's counters over a year, a month or a day, its days or
-// hours in date order, and a month's values of each dimension. An empty host reads as (none).
-func TestReads(t *testing.T) {
+// Returns a store with what the tests of Totals, Series and Breakdown read: requests of the host a.example in two days
+// of January and one of February, and one of an empty host.
+func readStore(t *testing.T) *DB {
+	t.Helper()
+
 	db := openStore(t)
 	referred := page("a.example", "/", 200, 10, at(1, 10))
 	referred.Referer = "https://r.example/"
@@ -74,7 +79,13 @@ func TestReads(t *testing.T) {
 		page("a.example", "/", 200, 7, at(1, 0).AddDate(0, 1, 0)),
 	)
 
-	day := func(d int) string { return at(d, 0).Format("2006-01-02") }
+	return db
+}
+
+// Totals reads what a flush stored: a host's counters over a year, a month or a day. An empty host reads as (none).
+func TestTotals(t *testing.T) {
+	db := readStore(t)
+	day := func(dayOfMonth int) string { return at(dayOfMonth, 0).Format("2006-01-02") }
 
 	for _, tc := range []struct {
 		host, period string
@@ -92,6 +103,11 @@ func TestReads(t *testing.T) {
 			t.Errorf("Totals(%q, %q) = %+v, want %+v", tc.host, tc.period, got, tc.want)
 		}
 	}
+}
+
+// Series reads what a flush stored: a host's days or hours over a period, in date order.
+func TestSeries(t *testing.T) {
+	db := readStore(t)
 
 	wantDays := []TimePoint{
 		{at(1, 0).Format("20060102"), Counts{HitBandwidth: 20, Hits: 3, PageBandwidth: 20, Pages: 2}},
@@ -109,77 +125,64 @@ func TestReads(t *testing.T) {
 	if got := series(t, db, "a.example", Hours, "2000-01-01", Filter{}); !reflect.DeepEqual(got, wantHours) {
 		t.Errorf("hour series = %+v, want %+v", got, wantHours)
 	}
-
-	for _, tc := range []struct {
-		dimension Dimension
-		want      map[string]Counts
-	}{
-		{ClientKinds, map[string]Counts{
-			"desktop": {HitBandwidth: 30, Hits: 3, PageBandwidth: 30, Pages: 2},
-			"mobile":  pageCounts(1, 10),
-		}},
-		{Referrers, map[string]Counts{"https://r.example/": pageCounts(1, 10)}},
-		{StatusCodes, map[string]Counts{"200": pageCounts(3, 40), "304": {Hits: 1}}},
-		{URLs, map[string]Counts{"/": pageCounts(2, 20), "/logo.png": {Hits: 1}, "/blog": pageCounts(1, 20)}},
-	} {
-		if got := breakdown(t, db, "a.example", tc.dimension, "2000-01", Filter{}); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("Breakdown(%q, January) = %+v, want %+v", dimensionTags[tc.dimension], got, tc.want)
-		}
-	}
 }
 
-// Every read counts only what its filter picks, and leaves out a bucket or a value that counts nothing under it.
-func TestFilters(t *testing.T) {
+// Returns a store for the tests of a filter: a human's page and file of one day, and a bot's missing file of the next.
+func filterStore(t *testing.T) *DB {
+	t.Helper()
+
 	db := openStore(t)
 	bot := page("h", "/missing.png", 404, 3, at(2, 0))
 	bot.UserAgent = botUA
 	flush(t, db, page("h", "/", 200, 10, at(1, 0)), page("h", "/logo.png", 200, 4, at(1, 0)), bot)
 
-	bots := Filter{Audience: Bots, Status: Errors}
-	all := Filter{Audience: AllAudiences, Status: AllStatuses}
+	return db
+}
+
+// Totals counts only what its filter picks.
+func TestTotalsFilters(t *testing.T) {
+	db := filterStore(t)
 
 	for _, tc := range []struct {
-		f    Filter
-		want Counts
+		filter Filter
+		want   Counts
 	}{
 		{Filter{}, Counts{HitBandwidth: 14, Hits: 2, PageBandwidth: 10, Pages: 1}},
 		{Filter{Kind: PageKind}, pageCounts(1, 10)},
 		{Filter{Kind: FileKind}, Counts{HitBandwidth: 4, Hits: 1}},
-		{bots, Counts{HitBandwidth: 3, Hits: 1}},
-		{all, Counts{HitBandwidth: 17, Hits: 3, PageBandwidth: 10, Pages: 1}},
+		{Filter{Audience: Bots, Status: Errors}, Counts{HitBandwidth: 3, Hits: 1}},
+		{
+			Filter{Audience: AllAudiences, Status: AllStatuses},
+			Counts{HitBandwidth: 17, Hits: 3, PageBandwidth: 10, Pages: 1},
+		},
 	} {
-		if got := totals(t, db, "h", "2000", tc.f); got != tc.want {
-			t.Errorf("Totals(%+v) = %+v, want %+v", tc.f, got, tc.want)
+		if got := totals(t, db, "h", "2000", tc.filter); got != tc.want {
+			t.Errorf("Totals(%+v) = %+v, want %+v", tc.filter, got, tc.want)
 		}
 	}
+}
 
+// Series leaves out a bucket that counts nothing under its filter.
+func TestSeriesFilters(t *testing.T) {
+	db := filterStore(t)
 	day1, day2 := at(1, 0).Format("20060102"), at(2, 0).Format("20060102")
 
 	for _, tc := range []struct {
-		f    Filter
-		want []string
+		filter Filter
+		want   []string
 	}{
 		{Filter{}, []string{day1}},
-		{bots, []string{day2}},
-		{all, []string{day1, day2}},
+		{Filter{Audience: Bots, Status: Errors}, []string{day2}},
+		{Filter{Audience: AllAudiences, Status: AllStatuses}, []string{day1, day2}},
 		{Filter{Audience: AllAudiences, Kind: PageKind, Status: AllStatuses}, []string{day1}},
 	} {
 		var got []string
-		for _, p := range series(t, db, "h", Days, "2000", tc.f) {
-			got = append(got, p.At)
+		for _, point := range series(t, db, "h", Days, "2000", tc.filter) {
+			got = append(got, point.At)
 		}
 
 		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("Series(%+v) days = %v, want %v", tc.f, got, tc.want)
-		}
-	}
-
-	for _, tc := range []struct {
-		f    Filter
-		want int
-	}{{Filter{}, 2}, {Filter{Kind: PageKind}, 1}, {Filter{Kind: FileKind}, 1}, {bots, 1}, {all, 3}} {
-		if got := breakdown(t, db, "h", URLs, "2000", tc.f); len(got) != tc.want {
-			t.Errorf("Breakdown(%+v) = %+v, want %d values", tc.f, got, tc.want)
+			t.Errorf("Series(%+v) days = %v, want %v", tc.filter, got, tc.want)
 		}
 	}
 }
@@ -322,5 +325,37 @@ func TestHostListLongLength(t *testing.T) {
 	want := []Host{{"h", "2000-01-01", "2000-01-01"}}
 	if got, err := hosts(db); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("Hosts = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// A corrupt stored value fails Totals.
+func TestTotalsCorrupt(t *testing.T) {
+	db := corruptStore(t)
+
+	err := db.View(func(snapshot *Snapshot) error {
+		if _, err := snapshot.Totals("bad", "2000", Filter{}); !errors.Is(err, errBadValue) {
+			t.Errorf("Totals: err = %v, want errBadValue", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Errorf("View: %v", err)
+	}
+}
+
+// A corrupt stored value fails Series.
+func TestSeriesCorrupt(t *testing.T) {
+	db := corruptStore(t)
+
+	err := db.View(func(snapshot *Snapshot) error {
+		if _, err := snapshot.Series("bad", Days, "2000", Filter{}); !errors.Is(err, errBadValue) {
+			t.Errorf("Series: err = %v, want errBadValue", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Errorf("View: %v", err)
 	}
 }

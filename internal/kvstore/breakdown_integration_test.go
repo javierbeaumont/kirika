@@ -22,6 +22,7 @@
 package kvstore
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -32,6 +33,7 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
+// Returns the counters of each value of a host's dimension over a period under filter, failing the test on error.
 func breakdown(t *testing.T, db *DB, host string, dimension Dimension, period string, filter Filter) map[string]Counts {
 	t.Helper()
 
@@ -47,6 +49,77 @@ func breakdown(t *testing.T, db *DB, host string, dimension Dimension, period st
 	}
 
 	return byValue
+}
+
+// Breakdown reads what a flush stored: a month's values of a dimension.
+func TestBreakdown(t *testing.T) {
+	db := readStore(t)
+
+	for _, tc := range []struct {
+		dimension Dimension
+		want      map[string]Counts
+	}{
+		{ClientKinds, map[string]Counts{
+			"desktop": {HitBandwidth: 30, Hits: 3, PageBandwidth: 30, Pages: 2},
+			"mobile":  pageCounts(1, 10),
+		}},
+		{Referrers, map[string]Counts{"https://r.example/": pageCounts(1, 10)}},
+		{StatusCodes, map[string]Counts{"200": pageCounts(3, 40), "304": {Hits: 1}}},
+		{URLs, map[string]Counts{"/": pageCounts(2, 20), "/logo.png": {Hits: 1}, "/blog": pageCounts(1, 20)}},
+	} {
+		if got := breakdown(t, db, "a.example", tc.dimension, "2000-01", Filter{}); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Breakdown(%q, January) = %+v, want %+v", dimensionTags[tc.dimension], got, tc.want)
+		}
+	}
+}
+
+// Breakdown leaves out a value that counts nothing under its filter.
+func TestBreakdownFilters(t *testing.T) {
+	db := filterStore(t)
+
+	for _, tc := range []struct {
+		filter Filter
+		want   int
+	}{
+		{Filter{}, 2},
+		{Filter{Kind: PageKind}, 1},
+		{Filter{Kind: FileKind}, 1},
+		{Filter{Audience: Bots, Status: Errors}, 1},
+		{Filter{Audience: AllAudiences, Status: AllStatuses}, 3},
+	} {
+		if got := breakdown(t, db, "h", URLs, "2000", tc.filter); len(got) != tc.want {
+			t.Errorf("Breakdown(%+v) = %+v, want %d values", tc.filter, got, tc.want)
+		}
+	}
+}
+
+// A corrupt stored value fails Breakdown: as a month's third, after the first value is yielded and before the second;
+// as its first, before any.
+func TestBreakdownCorrupt(t *testing.T) {
+	db := corruptStore(t)
+
+	err := db.View(func(snapshot *Snapshot) error {
+		var yielded []string
+
+		err := snapshot.Breakdown("bad", "2000", Filter{}, func(value string, _ []Counts) {
+			yielded = append(yielded, value)
+		}, URLs)
+		if !errors.Is(err, errBadValue) || !reflect.DeepEqual(yielded, []string{"+"}) {
+			t.Errorf("Breakdown: err = %v after %q, want errBadValue after the first value", err, yielded)
+		}
+
+		err = snapshot.Breakdown("first", "2000", Filter{}, func(string, []Counts) {
+			t.Error("Breakdown of a month whose first value is corrupt called yield")
+		}, URLs)
+		if !errors.Is(err, errBadValue) {
+			t.Errorf("Breakdown of a month whose first value is corrupt: err = %v, want errBadValue", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Errorf("View: %v", err)
+	}
 }
 
 // A year merges its months.
@@ -159,8 +232,12 @@ func TestBreakdownMonths(t *testing.T) {
 		t.Fatalf("Breakdown: %v", err)
 	}
 
-	if !slices.IsSorted(values) || len(values) != len(want) {
-		t.Errorf("values = %q, want the %d of the referrers and the URLs, each once and in order", values, len(want))
+	if !slices.IsSorted(values) {
+		t.Errorf("values = %q, want them in order", values)
+	}
+
+	if len(values) != len(want) {
+		t.Errorf("%d values, want the %d of the referrers and the URLs, each once", len(values), len(want))
 	}
 
 	if !reflect.DeepEqual(got, want) {
@@ -210,5 +287,21 @@ func TestBreakdownCapped(t *testing.T) {
 	got := breakdown(t, db, "h", URLs, "2000", Filter{})["/"]
 	if got.HitBandwidth != math.MaxInt64 || got.PageBandwidth != math.MaxInt64 || got.Hits != 2 {
 		t.Errorf("counters of / = %+v, want 2 hits and math.MaxInt64 for both bandwidths", got)
+	}
+}
+
+// A breakdown lists a value that counts visits alone, as an entry page, under the page kind and not under the file
+// kind.
+func TestBreakdownVisitsKind(t *testing.T) {
+	db := openStore(t)
+	flush(t, db, req("h", "192.0.2.1", "/a", at(1, 10)))
+
+	for filter, want := range map[Filter]map[string]Counts{
+		{Kind: PageKind}: {"/a": {Visits: 1}},
+		{Kind: FileKind}: {},
+	} {
+		if got := breakdown(t, db, "h", Entries, "2000-01", filter); !reflect.DeepEqual(got, want) {
+			t.Errorf("entry pages under %+v = %+v, want %+v", filter, got, want)
+		}
 	}
 }
