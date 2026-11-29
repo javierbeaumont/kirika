@@ -578,3 +578,94 @@ func TestReadText(t *testing.T) {
 		t.Error("readText of a missing file: no error")
 	}
 }
+
+// Returns what read gives from a snapshot of db.
+func viewed[T any](db *DB, read func(*Snapshot) (T, error)) (T, error) {
+	var got T
+
+	err := db.View(func(snapshot *Snapshot) error {
+		var err error
+
+		got, err = read(snapshot)
+
+		return err
+	})
+
+	return got, err
+}
+
+// Every read of a snapshot shares one read transaction, and View returns the error of its function.
+func TestView(t *testing.T) {
+	db := openStore(t)
+	before := db.file.Stats().TxN
+	failed := errors.New("failed")
+
+	err := db.View(func(snapshot *Snapshot) error {
+		_, totalsErr := snapshot.Totals("h", "2000", Filter{})
+		_, seriesErr := snapshot.Series("h", Days, "2000", Filter{})
+		breakdownErr := snapshot.Breakdown("h", "2000", Filter{}, discard, URLs)
+		_, hostsErr := snapshot.Hosts()
+		_, uniqueErr := snapshot.Unique("2000", Filter{}, "h")
+
+		if err := errors.Join(totalsErr, seriesErr, breakdownErr, hostsErr, uniqueErr); err != nil {
+			t.Errorf("reads of a snapshot: %v", err)
+		}
+
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Errorf("View: err = %v, want its function's", err)
+	}
+
+	if got := db.file.Stats().TxN - before; got != 1 {
+		t.Errorf("a view with five reads started %d read transactions, want 1", got)
+	}
+}
+
+// A read of a snapshot panics after its View returns.
+func TestViewEnds(t *testing.T) {
+	db := openStore(t)
+
+	var kept *Snapshot
+
+	err := db.View(func(snapshot *Snapshot) error {
+		kept = snapshot
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+
+	defer func() {
+		if got, want := recover(), "kvstore: snapshot read outside its View"; got != want {
+			t.Errorf("Hosts after View panicked with %v, want %q", got, want)
+		}
+	}()
+
+	_, _ = kept.Hosts()
+}
+
+// Returns a store in a fresh directory, closed when the test ends.
+func openStore(t *testing.T) *DB {
+	t.Helper()
+
+	db, err := Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	t.Cleanup(func() { closeStore(t, db) })
+
+	return db
+}
+
+// Stores a raw value under key in a bucket.
+func putRaw(t *testing.T, db *DB, bkt, key, v []byte) {
+	t.Helper()
+
+	err := db.file.Update(func(tx *bolt.Tx) error { return tx.Bucket(bkt).Put(key, v) })
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+}

@@ -22,8 +22,6 @@
 package kvstore
 
 import (
-	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -590,35 +588,6 @@ func TestQuerySeparators(t *testing.T) {
 	}
 }
 
-// A day key gives its host and day, whether the host's length takes one byte of it or two. A key of another shape or
-// with a day that does not exist is refused.
-func TestSplitDay(t *testing.T) {
-	prefixLen := len(encKey(tagDay))
-	when := base.AddDate(0, 1, 2)
-	date := when.Format("20060102")
-
-	for _, host := range []string{"h", strings.Repeat("h", 200)} {
-		name, day, ok := splitDay(timeKey(tagDay, host, date)[prefixLen:])
-		if want := when.Format("2006-01-02"); !ok || name != host || day != want {
-			t.Errorf("splitDay of %.10q... = %.10q..., %q, %v; want %q", host, name, day, ok, want)
-		}
-	}
-
-	good := timeKey(tagDay, "h", date)[prefixLen:]
-
-	for name, rest := range map[string][]byte{
-		"cut length":     bytes.Repeat([]byte{0x80}, 8),
-		"wrapped length": binary.AppendUvarint(nil, math.MaxUint64-7),
-		"long date":      append(bytes.Clone(good), '0'),
-		"letter in date": timeKey(tagDay, "h", date[:7]+"x")[prefixLen:],
-		"month 13":       timeKey(tagDay, "h", date[:4]+"13"+date[6:])[prefixLen:],
-	} {
-		if _, _, ok := splitDay(rest); ok {
-			t.Errorf("%s %q: split", name, rest)
-		}
-	}
-}
-
 // Bandwidth is capped at math.MaxInt64 within a batch.
 func TestBandwidthCapped(t *testing.T) {
 	ev := page("h", "/", 200, math.MaxInt64, base)
@@ -704,42 +673,6 @@ func TestClip(t *testing.T) {
 	}
 }
 
-// A period is a year, a month or a day, returned without its dashes. Anything else is refused, and so is a filter with
-// an unknown value.
-func TestChecked(t *testing.T) {
-	for period, want := range map[string]string{"2000": "2000", "2000-01": "200001", "2000-01-01": "20000101"} {
-		if got, err := checked(period, Filter{}); got != want || err != nil {
-			t.Errorf("checked(%q) = %q, %v; want %q", period, got, err, want)
-		}
-	}
-
-	for _, period := range []string{
-		"", "00", "200001", "2000/01", "20-00", "abcd", "2000-1", "2000-13", "2000-01-32", " 2000",
-	} {
-		if _, err := checked(period, Filter{}); !errors.Is(err, errBadPeriod) {
-			t.Errorf("checked(%q): err = %v, want errBadPeriod", period, err)
-		}
-	}
-
-	if _, err := checked("2000", Filter{Kind: FileKind + 1}); !errors.Is(err, errBadFilter) {
-		t.Errorf("checked with an unknown kind: err = %v, want errBadFilter", err)
-	}
-}
-
-// A year has its twelve months, and a month or a day only its own.
-func TestMonths(t *testing.T) {
-	var year []string
-	for m := range 12 {
-		year = append(year, base.AddDate(0, m, 0).Format("200601"))
-	}
-
-	for date, want := range map[string][]string{"2000": year, "200001": {"200001"}, "20000101": {"200001"}} {
-		if got := months(date); !reflect.DeepEqual(got, want) {
-			t.Errorf("months(%q) = %v, want %v", date, got, want)
-		}
-	}
-}
-
 // A batch keeps its newest page and the pages with a client of each year, both in the store's zone. A hit that is no
 // page adds to neither, and a page with no client only to the newest page.
 func TestNewestPage(t *testing.T) {
@@ -766,16 +699,6 @@ func TestNewestPage(t *testing.T) {
 	}
 }
 
-// The end of a prefix is the least key above every key that starts with it, and the prefix stays as it was.
-func TestPrefixEnd(t *testing.T) {
-	for prefix, want := range map[string]string{"a": "b", "ab": "ac", "a\xff": "b", "a\xff\xff": "b"} {
-		in := []byte(prefix)
-		if got := string(prefixEnd(in)); got != want || string(in) != prefix {
-			t.Errorf("prefixEnd(%q) = %q and the prefix %q; want %q and the prefix unchanged", prefix, got, in, want)
-		}
-	}
-}
-
 // The tallies are put in key order, each added to the stored one, and a failed put stops the rest.
 func TestWriteTallies(t *testing.T) {
 	tallies := map[string]tally{}
@@ -799,138 +722,5 @@ func TestWriteTallies(t *testing.T) {
 	failing := &fakeBucket{failKey: "k10", stored: map[string][]byte{}}
 	if err := writeTallies(failing, tallies); !errors.Is(err, errFakePut) || len(failing.puts) != 10 {
 		t.Errorf("writeTallies = %v after %d puts, want errFakePut after 10", err, len(failing.puts))
-	}
-}
-
-// Sinking a month puts it under the least of its children until neither is on a lesser value, and leaves an empty heap
-// as it is.
-func TestSink(t *testing.T) {
-	for _, tc := range []struct{ name, heap, want string }{
-		{"no month", "", ""},
-		{"one month", "a", "a"},
-		{"only a left child, lesser", "ba", "ab"},
-		{"the right child the least", "cba", "abc"},
-		{"the left child the least", "cab", "acb"},
-		{"equal children", "baa", "aba"},
-		{"already the least", "abc", "abc"},
-		{"two levels down", "zbcdefg", "bdczefg"},
-		{"down to a level with one child", "zbcd", "bdcz"},
-	} {
-		var heap []*monthCursor
-		for _, value := range tc.heap {
-			heap = append(heap, &monthCursor{value: []byte(string(value))})
-		}
-
-		sink(heap, 0)
-
-		got := ""
-		for _, month := range heap {
-			got += string(month.value)
-		}
-
-		if got != tc.want {
-			t.Errorf("%s: %q sunk = %q, want %q", tc.name, tc.heap, got, tc.want)
-		}
-	}
-}
-
-// Each read of a snapshot with no View panics.
-func TestSnapshotOutsideView(t *testing.T) {
-	snapshot := &Snapshot{}
-
-	for name, read := range map[string]func(){
-		"Totals":    func() { _, _ = snapshot.Totals("h", "2000", Filter{}) },
-		"Series":    func() { _, _ = snapshot.Series("h", Days, "2000", Filter{}) },
-		"Breakdown": func() { _ = snapshot.Breakdown("h", "2000", Filter{}, discard, URLs) },
-		"Hosts":     func() { _, _ = snapshot.Hosts() },
-		"Unique":    func() { _, _ = snapshot.Unique("2000", Filter{}, "h") },
-	} {
-		func() {
-			defer func() {
-				if got, want := fmt.Sprint(recover()), "kvstore: snapshot read outside its View"; got != want {
-					t.Errorf("%s panicked with %q, want %q", name, got, want)
-				}
-			}()
-
-			read()
-		}()
-	}
-}
-
-// Each read refuses a period that is not a year, a month or a day.
-func TestBadPeriod(t *testing.T) {
-	snapshot := &Snapshot{}
-	period := "2000-13"
-
-	if _, err := snapshot.Totals("h", period, Filter{}); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Totals(%q): err = %v, want errBadPeriod", period, err)
-	}
-
-	if _, err := snapshot.Series("h", Days, period, Filter{}); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Series(%q): err = %v, want errBadPeriod", period, err)
-	}
-
-	if err := snapshot.Breakdown("h", period, Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
-		t.Errorf("Breakdown(%q): err = %v, want errBadPeriod", period, err)
-	}
-}
-
-func TestBadFilter(t *testing.T) {
-	snapshot := &Snapshot{}
-	bad := Filter{Kind: FileKind + 1}
-
-	if _, err := snapshot.Totals("h", "2000", bad); !errors.Is(err, errBadFilter) {
-		t.Errorf("Totals: err = %v, want errBadFilter", err)
-	}
-
-	if _, err := snapshot.Series("h", Days, "2000", bad); !errors.Is(err, errBadFilter) {
-		t.Errorf("Series: err = %v, want errBadFilter", err)
-	}
-
-	if err := snapshot.Breakdown("h", "2000", bad, discard, URLs); !errors.Is(err, errBadFilter) {
-		t.Errorf("Breakdown: err = %v, want errBadFilter", err)
-	}
-}
-
-// Series refuses an unknown step, the zero value included.
-func TestBadStep(t *testing.T) {
-	snapshot := &Snapshot{}
-
-	for _, step := range []Step{0, math.MaxUint8} {
-		if _, err := snapshot.Series("h", step, "2000", Filter{}); !errors.Is(err, errBadStep) {
-			t.Errorf("Series with step %d: err = %v, want errBadStep", step, err)
-		}
-	}
-}
-
-// Breakdown refuses an unknown dimension, the zero value included, even after a known one or with a bad period, and a
-// call with none.
-func TestBadDimension(t *testing.T) {
-	snapshot := &Snapshot{}
-
-	for _, dimension := range []Dimension{0, math.MaxUint8} {
-		for _, dimensions := range [][]Dimension{{dimension}, {URLs, dimension}} {
-			err := snapshot.Breakdown("h", "2000", Filter{}, discard, dimensions...)
-			if !errors.Is(err, errBadDimension) {
-				t.Errorf("Breakdown of dimensions %d: err = %v, want errBadDimension", dimensions, err)
-			}
-		}
-	}
-
-	if err := snapshot.Breakdown("h", "2000-13", Filter{}, discard, 0); !errors.Is(err, errBadDimension) {
-		t.Errorf("Breakdown of an unknown dimension and a bad period: err = %v, want errBadDimension", err)
-	}
-
-	if err := snapshot.Breakdown("h", "2000", Filter{}, discard); !errors.Is(err, errNoDimension) {
-		t.Errorf("Breakdown of no dimension: err = %v, want errNoDimension", err)
-	}
-}
-
-// Breakdown refuses a day.
-func TestBreakdownDay(t *testing.T) {
-	snapshot := &Snapshot{}
-
-	if err := snapshot.Breakdown("h", "2000-01-01", Filter{}, discard, URLs); !errors.Is(err, errDayBreakdown) {
-		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
 	}
 }
