@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,6 +37,30 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 	"github.com/javierbeaumont/kirika/internal/uaclass"
 )
+
+// A bucket in memory that records its puts in order and fails the put of failKey.
+type fakeBucket struct {
+	failKey string
+	puts    []string
+	stored  map[string][]byte
+}
+
+var errFakePut = errors.New("fake put")
+
+func (bucket *fakeBucket) Get(key []byte) []byte {
+	return bucket.stored[string(key)]
+}
+
+func (bucket *fakeBucket) Put(key, value []byte) error {
+	if string(key) == bucket.failKey {
+		return errFakePut
+	}
+
+	bucket.puts = append(bucket.puts, string(key))
+	bucket.stored[string(key)] = value
+
+	return nil
+}
 
 // Returns an empty batch, with no store, that counts by the rules of o in loc.
 func batchIn(loc *time.Location, o Options) *Batch {
@@ -748,6 +773,32 @@ func TestPrefixEnd(t *testing.T) {
 		if got := string(prefixEnd(in)); got != want || string(in) != prefix {
 			t.Errorf("prefixEnd(%q) = %q and the prefix %q; want %q and the prefix unchanged", prefix, got, in, want)
 		}
+	}
+}
+
+// The tallies are put in key order, each added to the stored one, and a failed put stops the rest.
+func TestWriteTallies(t *testing.T) {
+	tallies := map[string]tally{}
+	for i := range 64 {
+		tallies[fmt.Sprintf("k%02d", i)] = tally{}.add(0, Counts{Hits: 1})
+	}
+
+	bucket := &fakeBucket{stored: map[string][]byte{"k05": encodeTally(tally{}.add(0, Counts{Hits: 2}))}}
+	if err := writeTallies(bucket, tallies); err != nil {
+		t.Fatalf("writeTallies: %v", err)
+	}
+
+	if len(bucket.puts) != 64 || !slices.IsSorted(bucket.puts) {
+		t.Errorf("puts = %q, want the 64 keys in order", bucket.puts)
+	}
+
+	if got, err := decodeTally(bucket.stored["k05"]); err != nil || got[0].Hits != 3 {
+		t.Errorf("k05 = %+v, %v; want 3 hits", got, err)
+	}
+
+	failing := &fakeBucket{failKey: "k10", stored: map[string][]byte{}}
+	if err := writeTallies(failing, tallies); !errors.Is(err, errFakePut) || len(failing.puts) != 10 {
+		t.Errorf("writeTallies = %v after %d puts, want errFakePut after 10", err, len(failing.puts))
 	}
 }
 

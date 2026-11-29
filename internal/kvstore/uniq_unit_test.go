@@ -24,7 +24,10 @@ package kvstore
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -181,6 +184,44 @@ func TestLoadSketchCorrupt(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The sketches of the open years are put in sketch key order, which is not that of their hosts. A failed put stops the
+// rest, and that of a year's key leaves its sketches unwritten.
+func TestWriteUnique(t *testing.T) {
+	year := base.Year()
+	month := base.Format("200601")
+	uniques := map[sketchID]map[string]bool{{host: "closed", month: month, year: year - 1}: {"192.0.2.1": true}}
+
+	for i := range 64 {
+		uniques[sketchID{host: fmt.Sprintf("h%02d", i), month: month, year: year}] = map[string]bool{"192.0.2.1": true}
+	}
+
+	for _, id := range []sketchID{{host: "b"}, {host: "aa"}, {host: "h00", class: 1}} {
+		id.month, id.year = month, year
+		uniques[id] = map[string]bool{"192.0.2.1": true}
+	}
+
+	sketches, keys := &fakeBucket{stored: map[string][]byte{}}, &fakeBucket{stored: map[string][]byte{}}
+	if err := writeUnique(sketches, keys, uniques, year-1); err != nil {
+		t.Fatalf("writeUnique: %v", err)
+	}
+
+	if len(sketches.puts) != 67 || !slices.IsSorted(sketches.puts) {
+		t.Errorf("puts = %q, want the 67 keys of the open year in order", sketches.puts)
+	}
+
+	failing := &fakeBucket{failKey: string(uniqKey("h10", month, 0)), stored: map[string][]byte{}}
+	if err := writeUnique(failing, keys, uniques, year-1); !errors.Is(err, errFakePut) || len(failing.puts) != 13 {
+		t.Errorf("writeUnique = %v after %d puts, want errFakePut after 13", err, len(failing.puts))
+	}
+
+	noKey := &fakeBucket{failKey: strconv.Itoa(year), stored: map[string][]byte{}}
+	unwritten := &fakeBucket{stored: map[string][]byte{}}
+
+	if err := writeUnique(unwritten, noKey, uniques, year-1); !errors.Is(err, errFakePut) || len(unwritten.puts) != 0 {
+		t.Errorf("writeUnique = %v after %d puts, want errFakePut after none", err, len(unwritten.puts))
 	}
 }
 

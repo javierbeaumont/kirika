@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -371,46 +372,27 @@ func clip(s string) string {
 // own but, while it is of January, not the one just before. It returns how many of its pages with a client are of a
 // year closed before the flush: they count in all but the unique visitors. On error nothing is written and the batch is
 // kept.
-func (db *DB) Flush(b *Batch) (closedYearPages int, err error) {
-	if len(b.d) == 0 && len(b.state) == 0 {
+func (db *DB) Flush(batch *Batch) (closedYearPages int, err error) {
+	if len(batch.d) == 0 && len(batch.state) == 0 {
 		return 0, nil
 	}
 
 	err = db.file.Update(func(tx *bolt.Tx) error {
 		// The visits go to a copy, so a failed flush leaves the batch as it was.
-		d := make(map[string]tally, len(b.d))
-		for k, t := range b.d {
-			d[k] = slices.Clone(t)
+		tallies := make(map[string]tally, len(batch.d))
+		for key, counters := range batch.d {
+			tallies[key] = slices.Clone(counters)
 		}
 
-		if err := sessions(tx.Bucket(bktSess), db.salt, b, d); err != nil {
+		if err := sessions(tx.Bucket(bktSess), db.salt, batch, tallies); err != nil {
 			return err
 		}
 
-		agg := tx.Bucket(bktAgg)
-
-		for k, t := range d {
-			sum := t
-
-			if v := agg.Get([]byte(k)); v != nil {
-				stored, err := decodeTally(v)
-				if err != nil {
-					return err
-				}
-
-				for _, e := range t {
-					stored = stored.add(e.class, e.Counts)
-				}
-
-				sum = stored
-			}
-
-			if err := agg.Put([]byte(k), encodeTally(sum)); err != nil {
-				return err
-			}
+		if err := writeTallies(tx.Bucket(bktAgg), tallies); err != nil {
+			return err
 		}
 
-		if err := writeState(tx.Bucket(bktState), b.state); err != nil {
+		if err := writeState(tx.Bucket(bktState), batch.state); err != nil {
 			return err
 		}
 
@@ -421,30 +403,63 @@ func (db *DB) Flush(b *Batch) (closedYearPages int, err error) {
 			return err
 		}
 
-		for year, pages := range b.clientPages {
+		for year, pages := range batch.clientPages {
 			if year <= lastClosed {
 				closedYearPages += pages
 			}
 		}
 
-		if err := writeUnique(tx.Bucket(bktUniq), keys, b.uniques, lastClosed); err != nil {
+		if err := writeUnique(tx.Bucket(bktUniq), keys, batch.uniques, lastClosed); err != nil {
 			return err
 		}
 
-		return closeYears(meta, keys, b.newestPage, lastClosed)
+		return closeYears(meta, keys, batch.newestPage, lastClosed)
 	})
 	if err != nil {
 		return 0, err
 	}
 
-	b.d = map[string]tally{}
-	b.uniques = map[sketchID]map[string]bool{}
-	b.events = nil
-	b.newestPage = time.Time{}
-	b.state = map[string]LogState{}
-	b.clientPages = map[int]int{}
+	batch.d = map[string]tally{}
+	batch.uniques = map[sketchID]map[string]bool{}
+	batch.events = nil
+	batch.newestPage = time.Time{}
+	batch.state = map[string]LogState{}
+	batch.clientPages = map[int]int{}
 
 	return closedYearPages, nil
+}
+
+// The gets and puts of a bucket, which a test can fake.
+type bucketWriter interface {
+	Get(key []byte) []byte
+	Put(key, value []byte) error
+}
+
+// Adds each tally to the one stored under its key, in key order: in any other, each new key makes bbolt shift those the
+// flush already put after it, a cost that grows with the square of the new keys.
+func writeTallies(bucket bucketWriter, tallies map[string]tally) error {
+	for _, key := range slices.Sorted(maps.Keys(tallies)) {
+		sum := tallies[key]
+
+		if value := bucket.Get([]byte(key)); value != nil {
+			stored, err := decodeTally(value)
+			if err != nil {
+				return err
+			}
+
+			for _, entry := range sum {
+				stored = stored.add(entry.class, entry.Counts)
+			}
+
+			sum = stored
+		}
+
+		if err := bucket.Put([]byte(key), encodeTally(sum)); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Checks a period in YYYY, YYYY-MM or YYYY-MM-DD and returns it without dashes, as key dates start.

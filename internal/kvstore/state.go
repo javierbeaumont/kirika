@@ -22,6 +22,8 @@ package kvstore
 import (
 	"encoding/binary"
 	"errors"
+	"maps"
+	"slices"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -64,10 +66,10 @@ func (db *DB) State(path string) (s LogState, ok bool, err error) {
 	return s, ok, err
 }
 
-// Puts each log state under its path, in place of the stored one.
-func writeState(bkt *bolt.Bucket, state map[string]LogState) error {
-	for path, s := range state {
-		if err := bkt.Put([]byte(path), encodeState(s)); err != nil {
+// Puts each log state under its path, in place of the stored one, in path order.
+func writeState(bucket bucketWriter, state map[string]LogState) error {
+	for _, path := range slices.Sorted(maps.Keys(state)) {
+		if err := bucket.Put([]byte(path), encodeState(state[path])); err != nil {
 			return err
 		}
 	}

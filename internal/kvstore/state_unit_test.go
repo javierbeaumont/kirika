@@ -23,7 +23,10 @@ package kvstore
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -54,5 +57,31 @@ func TestStateCodec(t *testing.T) {
 		if _, ok := decodeState(b); ok {
 			t.Errorf("%s %x: decoded", name, b)
 		}
+	}
+}
+
+// The states are put in path order, each in place of the stored one, and a failed put stops the rest.
+func TestWriteState(t *testing.T) {
+	state := map[string]LogState{}
+	for i := range 64 {
+		state[fmt.Sprintf("/log%02d", i)] = LogState{Line: int64(i)}
+	}
+
+	bucket := &fakeBucket{stored: map[string][]byte{"/log05": encodeState(LogState{Line: 99})}}
+	if err := writeState(bucket, state); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+
+	if len(bucket.puts) != 64 || !slices.IsSorted(bucket.puts) {
+		t.Errorf("puts = %q, want the 64 paths in order", bucket.puts)
+	}
+
+	if got, ok := decodeState(bucket.stored["/log05"]); !ok || got.Line != 5 {
+		t.Errorf("/log05 = %+v, %v; want line 5", got, ok)
+	}
+
+	failing := &fakeBucket{failKey: "/log10", stored: map[string][]byte{}}
+	if err := writeState(failing, state); !errors.Is(err, errFakePut) || len(failing.puts) != 10 {
+		t.Errorf("writeState = %v after %d puts, want errFakePut after 10", err, len(failing.puts))
 	}
 }

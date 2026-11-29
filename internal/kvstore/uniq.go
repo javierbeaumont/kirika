@@ -27,6 +27,8 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -98,16 +100,22 @@ func loadSketch(blob []byte) (sk *hyperloglog.Sketch, ok bool) {
 // Adds the batch's clients to the stored sketches, each as an HMAC-SHA256 under the key of its sketch's year: a sketch
 // keeps bits of a hash that only the key repeats. The clients of a year up to lastClosed are left out, as a closed year
 // gets no key. An unreadable stored sketch is replaced by a sketch of the batch's clients alone: unique visitors are an
-// estimate, and the month counts low rather than failing.
-func writeUnique(sketches, keys *bolt.Bucket, uniques map[sketchID]map[string]bool, lastClosed int) error {
+// estimate, and the month counts low rather than failing. The sketches are put in sketch key order.
+func writeUnique(sketches, keys bucketWriter, uniques map[sketchID]map[string]bool, lastClosed int) error {
 	macs := map[int]hash.Hash{} // by year
 
 	var sum [sha256.Size]byte
 
-	for id, clients := range uniques {
-		if id.year <= lastClosed {
-			continue
+	ids := map[string]sketchID{} // by sketch key
+
+	for id := range uniques {
+		if id.year > lastClosed {
+			ids[string(uniqKey(id.host, id.month, id.class))] = id
 		}
+	}
+
+	for _, sketchKey := range slices.Sorted(maps.Keys(ids)) {
+		id := ids[sketchKey]
 
 		mac := macs[id.year]
 		if mac == nil {
@@ -122,14 +130,13 @@ func writeUnique(sketches, keys *bolt.Bucket, uniques map[sketchID]map[string]bo
 
 		sketch := newSketch()
 
-		for client := range clients {
+		for client := range uniques[id] {
 			mac.Reset()
 			mac.Write([]byte(client))
 			sketch.Insert(mac.Sum(sum[:0]))
 		}
 
-		sketchKey := uniqKey(id.host, id.month, id.class)
-		if stored, ok := loadSketch(sketches.Get(sketchKey)); ok {
+		if stored, ok := loadSketch(sketches.Get([]byte(sketchKey))); ok {
 			if err := stored.Merge(sketch); err != nil {
 				return err
 			}
@@ -142,7 +149,7 @@ func writeUnique(sketches, keys *bolt.Bucket, uniques map[sketchID]map[string]bo
 			return err
 		}
 
-		if err := sketches.Put(sketchKey, blob); err != nil {
+		if err := sketches.Put([]byte(sketchKey), blob); err != nil {
 			return err
 		}
 	}
@@ -198,7 +205,7 @@ func closeYears(meta, keys *bolt.Bucket, newestPage time.Time, lastClosed int) e
 
 // Returns the key of a year's sketches, made on the year's first page. A stored key of another size is replaced, and
 // the year may then count a client twice.
-func yearKey(keys *bolt.Bucket, year string) ([]byte, error) {
+func yearKey(keys bucketWriter, year string) ([]byte, error) {
 	if key := keys.Get([]byte(year)); len(key) == yearKeyLen {
 		return key, nil
 	}
