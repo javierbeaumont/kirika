@@ -337,35 +337,13 @@ func TestClosedStore(t *testing.T) {
 	closeStore(t, db)
 
 	for name, read := range map[string]func() error{
-		"Totals": func() error {
-			_, err := db.Totals("h", "2000", Filter{})
-
-			return err
-		},
-		"Series": func() error {
-			_, err := db.Series("h", Days, "2000", Filter{})
-
-			return err
-		},
-		"Breakdown": func() error {
-			_, err := db.Breakdown("h", URLs, "2000", Filter{})
-
-			return err
-		},
-		"Hosts": func() error {
-			_, err := db.Hosts()
-
-			return err
-		},
 		"State": func() error {
 			_, _, err := db.State("/a.log")
 
 			return err
 		},
-		"Unique": func() error {
-			_, err := db.Unique("2000", Filter{}, "h")
-
-			return err
+		"View": func() error {
+			return db.View(func(*Snapshot) error { return nil })
 		},
 	} {
 		if err := read(); !errors.Is(err, berrors.ErrDatabaseNotOpen) {

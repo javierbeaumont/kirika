@@ -132,6 +132,32 @@ func (db *DB) ReplacedZone() string {
 	return db.replacedZone
 }
 
+// Snapshot reads the store as it was when View took it: a flush shows in every read of a snapshot or in none. It is not
+// safe for concurrent use, and a read outside its View panics.
+type Snapshot struct {
+	tx *bolt.Tx
+}
+
+func (s *Snapshot) bucket(name []byte) *bolt.Bucket {
+	if s.tx == nil {
+		panic("kvstore: snapshot read outside its View")
+	}
+
+	return s.tx.Bucket(name)
+}
+
+// View calls read with a snapshot of the store, valid until read returns, and returns its error. A flush that grows the
+// store's memory map waits for read to return, so read must neither flush nor read the store except through its
+// snapshot: either can wait forever.
+func (db *DB) View(read func(*Snapshot) error) error {
+	return db.file.View(func(tx *bolt.Tx) error {
+		snapshot := &Snapshot{tx: tx}
+		defer func() { snapshot.tx = nil }()
+
+		return read(snapshot)
+	})
+}
+
 // Close releases the store and its lock.
 func (db *DB) Close() error {
 	return db.file.Close()

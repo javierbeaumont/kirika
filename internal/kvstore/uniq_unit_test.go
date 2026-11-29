@@ -186,7 +186,7 @@ func TestLoadSketchCorrupt(t *testing.T) {
 
 // A day, an invalid period and an unknown filter value are errors.
 func TestUniqueErrors(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 
 	for _, tc := range []struct {
 		period string
@@ -197,7 +197,7 @@ func TestUniqueErrors(t *testing.T) {
 		{"2000/01", Filter{}, errBadPeriod},
 		{"2000", Filter{Status: AllStatuses + 1}, errBadFilter},
 	} {
-		if _, err := db.Unique(tc.period, tc.filter, "h"); !errors.Is(err, tc.want) {
+		if _, err := snapshot.Unique(tc.period, tc.filter, "h"); !errors.Is(err, tc.want) {
 			t.Errorf("Unique(%q, %+v): err = %v, want %v", tc.period, tc.filter, err, tc.want)
 		}
 	}

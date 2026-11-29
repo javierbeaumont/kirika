@@ -475,30 +475,28 @@ func months(date string) []string {
 }
 
 // Calls yield with the rest and the counters of each agg key that starts with one of prefixes and counts something
-// under filter, all in one read transaction. The rest is valid only inside yield.
-func (db *DB) scan(filter Filter, yield func(rest []byte, counts Counts), prefixes ...[]byte) error {
-	return db.file.View(func(tx *bolt.Tx) error {
-		cur := tx.Bucket(bktAgg).Cursor()
+// under filter. The rest is valid only inside yield.
+func (s *Snapshot) scan(filter Filter, yield func(rest []byte, counts Counts), prefixes ...[]byte) error {
+	cursor := s.bucket(bktAgg).Cursor()
 
-		for _, prefix := range prefixes {
-			for key, value := cur.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, value = cur.Next() {
-				stored, err := decodeTally(value)
-				if err != nil {
-					return err
-				}
+	for _, prefix := range prefixes {
+		for key, value := cursor.Seek(prefix); bytes.HasPrefix(key, prefix); key, value = cursor.Next() {
+			stored, err := decodeTally(value)
+			if err != nil {
+				return err
+			}
 
-				if counts := filter.sum(stored); counts != (Counts{}) {
-					yield(key[len(prefix):], counts)
-				}
+			if counts := filter.sum(stored); counts != (Counts{}) {
+				yield(key[len(prefix):], counts)
 			}
 		}
+	}
 
-		return nil
-	})
+	return nil
 }
 
 // Totals returns a host's counters over a period.
-func (db *DB) Totals(host, period string, filter Filter) (Counts, error) {
+func (s *Snapshot) Totals(host, period string, filter Filter) (Counts, error) {
 	date, err := checked(period, filter)
 	if err != nil {
 		return Counts{}, err
@@ -506,14 +504,14 @@ func (db *DB) Totals(host, period string, filter Filter) (Counts, error) {
 
 	var sum Counts
 
-	err = db.scan(filter, func(_ []byte, counts Counts) { sum.Add(counts) }, timeKey(tagDay, hostKey(host), date))
+	err = s.scan(filter, func(_ []byte, counts Counts) { sum.Add(counts) }, timeKey(tagDay, hostKey(host), date))
 
 	return sum, err
 }
 
 // Series returns a host's counters per step over a period, in date order. A bucket that counts nothing under filter is
 // left out; an unknown step is an error.
-func (db *DB) Series(host string, step Step, period string, filter Filter) ([]TimePoint, error) {
+func (s *Snapshot) Series(host string, step Step, period string, filter Filter) ([]TimePoint, error) {
 	tag, ok := stepTags[step]
 	if !ok {
 		return nil, fmt.Errorf("%w: %d", errBadStep, step)
@@ -526,17 +524,18 @@ func (db *DB) Series(host string, step Step, period string, filter Filter) ([]Ti
 
 	var points []TimePoint
 
-	err = db.scan(filter, func(rest []byte, counts Counts) {
+	err = s.scan(filter, func(rest []byte, counts Counts) {
 		points = append(points, TimePoint{At: date + string(rest), Counts: counts})
 	}, timeKey(tag, hostKey(host), date))
 
 	return points, err
 }
 
-// Breakdown returns a host's counters per value of a dimension over a year or a month. A year reads its months in one
-// transaction, so a flush shows in all of them or in none. A value that counts nothing under filter is left out; a day
-// or an unknown dimension is an error.
-func (db *DB) Breakdown(host string, dimension Dimension, period string, filter Filter) (map[string]Counts, error) {
+// Breakdown returns a host's counters per value of a dimension over a year or a month. A value that counts nothing
+// under filter is left out; a day or an unknown dimension is an error.
+func (s *Snapshot) Breakdown(host string, dimension Dimension, period string, filter Filter) (
+	map[string]Counts, error,
+) {
 	tag, ok := dimensionTags[dimension]
 	if !ok {
 		return nil, fmt.Errorf("%w: %d", errBadDimension, dimension)
@@ -559,7 +558,7 @@ func (db *DB) Breakdown(host string, dimension Dimension, period string, filter 
 
 	byValue := map[string]Counts{}
 
-	err = db.scan(filter, func(rest []byte, counts Counts) {
+	err = s.scan(filter, func(rest []byte, counts Counts) {
 		sum := byValue[string(rest)]
 		sum.Add(counts)
 		byValue[string(rest)] = sum
@@ -581,37 +580,30 @@ func checked(period string, f Filter) (string, error) {
 }
 
 // Hosts returns every host with data, in name order.
-func (db *DB) Hosts() ([]Host, error) {
+func (s *Snapshot) Hosts() ([]Host, error) {
 	var hosts []Host
 
-	err := db.file.View(func(tx *bolt.Tx) error {
-		prefix := encKey(tagDay)
-		cursor := tx.Bucket(bktAgg).Cursor()
+	prefix := encKey(tagDay)
+	cursor := s.bucket(bktAgg).Cursor()
 
-		// A host's day keys are adjacent and in date order.
-		for first, _ := cursor.Seek(prefix); bytes.HasPrefix(first, prefix); {
-			name, firstDay, ok := splitDay(first[len(prefix):])
-			if !ok {
-				return fmt.Errorf("%w: %q", errBadKey, first)
-			}
-
-			// From the key after this host's, or from past the end, Prev lands on its last day key.
-			next, _ := cursor.Seek(prefixEnd(first[:len(first)-len("YYYYMMDD")]))
-			last, _ := cursor.Prev()
-
-			_, lastDay, ok := splitDay(last[len(prefix):])
-			if !ok {
-				return fmt.Errorf("%w: %q", errBadKey, last)
-			}
-
-			hosts = append(hosts, Host{Name: name, First: firstDay, Last: lastDay})
-			first = next
+	// A host's day keys are adjacent and in date order.
+	for first, _ := cursor.Seek(prefix); bytes.HasPrefix(first, prefix); {
+		name, firstDay, ok := splitDay(first[len(prefix):])
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", errBadKey, first)
 		}
 
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		// From the key after this host's, or from past the end, Prev lands on its last day key.
+		next, _ := cursor.Seek(prefixEnd(first[:len(first)-len("YYYYMMDD")]))
+		last, _ := cursor.Prev()
+
+		_, lastDay, ok := splitDay(last[len(prefix):])
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", errBadKey, last)
+		}
+
+		hosts = append(hosts, Host{Name: name, First: firstDay, Last: lastDay})
+		first = next
 	}
 
 	slices.SortFunc(hosts, func(left, right Host) int { return strings.Compare(left.Name, right.Name) })

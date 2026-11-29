@@ -751,47 +751,70 @@ func TestPrefixEnd(t *testing.T) {
 	}
 }
 
+// Each read of a snapshot with no View panics.
+func TestSnapshotOutsideView(t *testing.T) {
+	snapshot := &Snapshot{}
+
+	for name, read := range map[string]func(){
+		"Totals":    func() { _, _ = snapshot.Totals("h", "2000", Filter{}) },
+		"Series":    func() { _, _ = snapshot.Series("h", Days, "2000", Filter{}) },
+		"Breakdown": func() { _, _ = snapshot.Breakdown("h", URLs, "2000", Filter{}) },
+		"Hosts":     func() { _, _ = snapshot.Hosts() },
+		"Unique":    func() { _, _ = snapshot.Unique("2000", Filter{}, "h") },
+	} {
+		func() {
+			defer func() {
+				if got, want := fmt.Sprint(recover()), "kvstore: snapshot read outside its View"; got != want {
+					t.Errorf("%s panicked with %q, want %q", name, got, want)
+				}
+			}()
+
+			read()
+		}()
+	}
+}
+
 // Each read refuses a period that is not a year, a month or a day.
 func TestBadPeriod(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 	period := "2000-13"
 
-	if _, err := db.Totals("h", period, Filter{}); !errors.Is(err, errBadPeriod) {
+	if _, err := snapshot.Totals("h", period, Filter{}); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Totals(%q): err = %v, want errBadPeriod", period, err)
 	}
 
-	if _, err := db.Series("h", Days, period, Filter{}); !errors.Is(err, errBadPeriod) {
+	if _, err := snapshot.Series("h", Days, period, Filter{}); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Series(%q): err = %v, want errBadPeriod", period, err)
 	}
 
-	if _, err := db.Breakdown("h", URLs, period, Filter{}); !errors.Is(err, errBadPeriod) {
+	if _, err := snapshot.Breakdown("h", URLs, period, Filter{}); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Breakdown(%q): err = %v, want errBadPeriod", period, err)
 	}
 }
 
 func TestBadFilter(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 	bad := Filter{Kind: FileKind + 1}
 
-	if _, err := db.Totals("h", "2000", bad); !errors.Is(err, errBadFilter) {
+	if _, err := snapshot.Totals("h", "2000", bad); !errors.Is(err, errBadFilter) {
 		t.Errorf("Totals: err = %v, want errBadFilter", err)
 	}
 
-	if _, err := db.Series("h", Days, "2000", bad); !errors.Is(err, errBadFilter) {
+	if _, err := snapshot.Series("h", Days, "2000", bad); !errors.Is(err, errBadFilter) {
 		t.Errorf("Series: err = %v, want errBadFilter", err)
 	}
 
-	if _, err := db.Breakdown("h", URLs, "2000", bad); !errors.Is(err, errBadFilter) {
+	if _, err := snapshot.Breakdown("h", URLs, "2000", bad); !errors.Is(err, errBadFilter) {
 		t.Errorf("Breakdown: err = %v, want errBadFilter", err)
 	}
 }
 
 // Series refuses an unknown step, the zero value included.
 func TestBadStep(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 
 	for _, step := range []Step{0, math.MaxUint8} {
-		if _, err := db.Series("h", step, "2000", Filter{}); !errors.Is(err, errBadStep) {
+		if _, err := snapshot.Series("h", step, "2000", Filter{}); !errors.Is(err, errBadStep) {
 			t.Errorf("Series with step %d: err = %v, want errBadStep", step, err)
 		}
 	}
@@ -799,10 +822,10 @@ func TestBadStep(t *testing.T) {
 
 // Breakdown refuses an unknown dimension, the zero value included.
 func TestBadDimension(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 
 	for _, dimension := range []Dimension{0, math.MaxUint8} {
-		if _, err := db.Breakdown("h", dimension, "2000", Filter{}); !errors.Is(err, errBadDimension) {
+		if _, err := snapshot.Breakdown("h", dimension, "2000", Filter{}); !errors.Is(err, errBadDimension) {
 			t.Errorf("Breakdown with dimension %d: err = %v, want errBadDimension", dimension, err)
 		}
 	}
@@ -810,9 +833,9 @@ func TestBadDimension(t *testing.T) {
 
 // Breakdown refuses a day.
 func TestBreakdownDay(t *testing.T) {
-	db := &DB{}
+	snapshot := &Snapshot{}
 
-	if _, err := db.Breakdown("h", URLs, "2000-01-01", Filter{}); !errors.Is(err, errDayBreakdown) {
+	if _, err := snapshot.Breakdown("h", URLs, "2000-01-01", Filter{}); !errors.Is(err, errDayBreakdown) {
 		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
 	}
 }

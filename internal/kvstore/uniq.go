@@ -209,45 +209,37 @@ func yearKey(keys *bolt.Bucket, year string) ([]byte, error) {
 	return key, keys.Put([]byte(year), key)
 }
 
-// Unique estimates the distinct clients with a page in a class f counts on the given hosts, over a year or a month. A
-// client counts once across hosts and across the months of a year. Only pages add clients, so the kind of f changes
-// nothing. A day is an error, and an unreadable sketch counts as empty.
-func (db *DB) Unique(period string, f Filter, hosts ...string) (uint64, error) {
-	date, err := checked(period, f)
+// Unique estimates the distinct clients with a page in a class that filter counts on the given hosts, over a year or a
+// month. A client counts once across hosts and across the months of a year. Only pages add clients, so filter's kind
+// changes nothing. A day is an error, and an unreadable sketch counts as empty.
+func (s *Snapshot) Unique(period string, filter Filter, hosts ...string) (uint64, error) {
+	date, err := checked(period, filter)
 	if err != nil {
 		return 0, err
 	}
 
-	if len(date) == 8 {
+	if len(date) == len("YYYYMMDD") {
 		return 0, fmt.Errorf("%w: %q", errDayUnique, period)
 	}
 
-	acc := newSketch()
+	total := newSketch()
+	bucket := s.bucket(bktUniq)
 
-	err = db.file.View(func(tx *bolt.Tx) error {
-		bkt := tx.Bucket(bktUniq)
+	for _, host := range hosts {
+		for _, month := range months(date) {
+			for trafficClass := range class(numClasses) {
+				if !filter.has(trafficClass) {
+					continue
+				}
 
-		for _, host := range hosts {
-			for _, ym := range months(date) {
-				for cl := range class(numClasses) {
-					if !f.has(cl) {
-						continue
-					}
-
-					if sk, ok := loadSketch(bkt.Get(uniqKey(hostKey(host), ym, cl))); ok {
-						if err := acc.Merge(sk); err != nil {
-							return err
-						}
+				if sketch, ok := loadSketch(bucket.Get(uniqKey(hostKey(host), month, trafficClass))); ok {
+					if err := total.Merge(sketch); err != nil {
+						return 0, err
 					}
 				}
 			}
 		}
-
-		return nil
-	})
-	if err != nil {
-		return 0, err
 	}
 
-	return acc.Estimate(), nil
+	return total.Estimate(), nil
 }

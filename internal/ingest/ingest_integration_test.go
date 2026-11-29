@@ -217,16 +217,29 @@ func TestClosedYearPagesChunks(t *testing.T) {
 	}
 }
 
-// Returns the hits of host h in 2000.
-func hits(t *testing.T, db *kvstore.DB) int64 {
+// Returns the counters of host h in 2000 under filter.
+func totals(t *testing.T, db *kvstore.DB, filter kvstore.Filter) kvstore.Counts {
 	t.Helper()
 
-	c, err := db.Totals("h", "2000", kvstore.Filter{})
+	var sum kvstore.Counts
+
+	err := db.View(func(snapshot *kvstore.Snapshot) (err error) {
+		sum, err = snapshot.Totals("h", "2000", filter)
+
+		return err
+	})
 	if err != nil {
 		t.Fatalf("Totals: %v", err)
 	}
 
-	return c.Hits
+	return sum
+}
+
+// Returns the hits of host h in 2000.
+func hits(t *testing.T, db *kvstore.DB) int64 {
+	t.Helper()
+
+	return totals(t, db, kvstore.Filter{}).Hits
 }
 
 // A read counts each new line once, under the default host: the next one goes on after the last line read, and finds
@@ -645,7 +658,12 @@ func TestYear10000(t *testing.T) {
 		t.Errorf("Read = %+v, want 1 counted and 1 badly dated", got)
 	}
 
-	if _, err := db.Hosts(); err != nil {
+	err := db.View(func(snapshot *kvstore.Snapshot) error {
+		_, err := snapshot.Hosts()
+
+		return err
+	})
+	if err != nil {
 		t.Errorf("Hosts: %v", err)
 	}
 }
@@ -1397,9 +1415,8 @@ func TestCountOptions(t *testing.T) {
 		t.Errorf("hits of correct requests = %d, want 0", got)
 	}
 
-	totals, err := db.Totals("h", "2000", kvstore.Filter{Status: kvstore.AllStatuses})
-	if err != nil || totals.Hits != 1 {
-		t.Errorf("hits of every status = %d, %v; want 1", totals.Hits, err)
+	if got := totals(t, db, kvstore.Filter{Status: kvstore.AllStatuses}).Hits; got != 1 {
+		t.Errorf("hits of every status = %d, want 1", got)
 	}
 }
 
@@ -1418,7 +1435,13 @@ func TestNoUserAgent(t *testing.T) {
 
 	read(t, newReader(t, db, path, logparse.ParseNCSA, options))
 
-	kinds, err := db.Breakdown("h", kvstore.ClientKinds, "2000", kvstore.Filter{})
+	var kinds map[string]kvstore.Counts
+
+	err := db.View(func(snapshot *kvstore.Snapshot) (err error) {
+		kinds, err = snapshot.Breakdown("h", kvstore.ClientKinds, "2000", kvstore.Filter{})
+
+		return err
+	})
 	if err != nil {
 		t.Fatalf("Breakdown: %v", err)
 	}

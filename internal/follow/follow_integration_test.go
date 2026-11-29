@@ -86,7 +86,14 @@ func TestRunLog(t *testing.T) {
 	cancel()
 	<-done
 
-	if c, err := db.Totals("h", "2000", kvstore.Filter{}); err != nil || c.Hits != 1 {
-		t.Errorf("Totals = %+v, %v; want 1 hit", c, err)
+	var sum kvstore.Counts
+
+	err = db.View(func(snapshot *kvstore.Snapshot) (err error) {
+		sum, err = snapshot.Totals("h", "2000", kvstore.Filter{})
+
+		return err
+	})
+	if err != nil || sum.Hits != 1 {
+		t.Errorf("Totals = %+v, %v; want 1 hit", sum, err)
 	}
 }

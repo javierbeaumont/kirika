@@ -41,15 +41,15 @@ func near(got uint64, want int) bool {
 	return math.Abs(float64(got)-float64(want)) <= 0.05*float64(want)
 }
 
-func unique(t *testing.T, db *DB, host, period string, f Filter) uint64 {
+func unique(t *testing.T, db *DB, host, period string, filter Filter) uint64 {
 	t.Helper()
 
-	n, err := db.Unique(period, f, host)
+	count, err := viewed(db, func(snapshot *Snapshot) (uint64, error) { return snapshot.Unique(period, filter, host) })
 	if err != nil {
-		t.Fatalf("Unique(%q, %+v, %q): %v", period, f, host, err)
+		t.Fatalf("Unique(%q, %+v, %q): %v", period, filter, host, err)
 	}
 
-	return n
+	return count
 }
 
 // A client counts in the class of each of its pages, and once under a filter that takes several of them. The kind of a
@@ -115,7 +115,10 @@ func TestUniqueHosts(t *testing.T) {
 		{[]string{"a", "B"}, 1500},
 		{[]string{"a", "A"}, 1000},
 	} {
-		if got, err := db.Unique("2000", Filter{}, tc.hosts...); err != nil || !near(got, tc.want) {
+		got, err := viewed(db, func(snapshot *Snapshot) (uint64, error) {
+			return snapshot.Unique("2000", Filter{}, tc.hosts...)
+		})
+		if err != nil || !near(got, tc.want) {
 			t.Errorf("Unique of %q = %d, %v; want about %d", tc.hosts, got, err, tc.want)
 		}
 	}
