@@ -221,8 +221,9 @@ func TestBytesOnly(t *testing.T) {
 	}
 }
 
-// A host is read in any letter case, a long one is clipped, and a host never reads another whose name starts with it.
-func TestHosts(t *testing.T) {
+// Totals, Breakdown and Series read a host in any letter case, clip a long one, and never read another host whose name
+// starts with it.
+func TestReadsHost(t *testing.T) {
 	db := openStore(t)
 	long := strings.Repeat("h", 40*maxValueLen)
 	flush(t, db,

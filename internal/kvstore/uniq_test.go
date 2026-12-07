@@ -20,7 +20,9 @@
 package kvstore
 
 import (
+	"bytes"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -69,4 +71,26 @@ func blob(t *testing.T, p uint8, n int) []byte {
 	}
 
 	return b
+}
+
+// Reports whether got is within 5% of want, about three times the sketch's standard error.
+func near(got uint64, want int) bool {
+	return math.Abs(float64(got)-float64(want)) <= 0.05*float64(want)
+}
+
+// Returns stored values that are no sketch this build reads, by what is wrong with each.
+func unreadableSketches(t *testing.T) map[string][]byte {
+	t.Helper()
+
+	dense := blob(t, hllPrecision, 20000)
+
+	return map[string][]byte{
+		"not a sketch":        []byte("not a sketch"),
+		"other precision":     blob(t, 14, 100),
+		"cut":                 dense[:len(dense)-1],
+		"trailing byte":       append(bytes.Clone(dense), 0),
+		"unknown version":     append([]byte{9}, dense[1:]...),
+		"unknown sparse flag": append(append([]byte(nil), dense[:3]...), append([]byte{2}, dense[4:]...)...),
+		"register too high":   append(bytes.Clone(dense[:len(dense)-1]), 64),
+	}
 }

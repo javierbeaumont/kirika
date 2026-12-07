@@ -105,3 +105,14 @@ func TestPlainZone(t *testing.T) {
 		}
 	}
 }
+
+// The text of a file is read whole, and a missing file is an error.
+func TestReadText(t *testing.T) {
+	if got, err := readText("testdata/timezone"); got != "America/Halifax\n" || err != nil {
+		t.Errorf("readText = %q, %v; want the file's text", got, err)
+	}
+
+	if _, err := readText("testdata/missing"); err == nil {
+		t.Error("readText of a missing file: no error")
+	}
+}

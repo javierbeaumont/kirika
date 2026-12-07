@@ -30,19 +30,19 @@ import (
 	"testing"
 )
 
-// Log states and their encodings.
+// Log states and their encodings, which open with the format version, 1.
 var encodedStates = []struct {
 	state   LogState
 	encoded []byte
 }{
-	{LogState{}, []byte{stateVersion, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-	{LogState{Line: -1, Offset: -1, Sum: [8]byte{1}}, []byte{stateVersion, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
-	{LogState{Line: 7, Offset: 300}, []byte{stateVersion, 14, 0xd8, 0x04, 0, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{}, []byte{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Line: -1, Offset: -1, Sum: [8]byte{1}}, []byte{1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Line: 7, Offset: 300}, []byte{1, 14, 0xd8, 0x04, 0, 0, 0, 0, 0, 0, 0, 0}},
 	{
 		LogState{Line: math.MaxInt64, Offset: math.MaxInt64, Sum: [8]byte{0xff, 0, 0, 0, 0, 0, 0, 0xff}},
 		[]byte{
-			stateVersion, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xfe, 0xff, 0xff, 0xff, 0xff,
-			0xff, 0xff, 0xff, 0xff, 0x01, 0xff, 0, 0, 0, 0, 0, 0, 0xff,
+			1, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+			0xff, 0xff, 0x01, 0xff, 0, 0, 0, 0, 0, 0, 0xff,
 		},
 	},
 }

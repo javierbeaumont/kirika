@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -37,8 +38,12 @@ func TestSessionID(t *testing.T) {
 	salt := bytes.Repeat([]byte{1}, saltLen)
 
 	id := idUnder(salt, "h", "c", correctHuman)
-	if len(id) != 16 || !bytes.Equal(idUnder(salt, "h", "c", correctHuman), id) {
-		t.Fatalf("sessionID = %x, want 16 bytes, the same each time", id)
+	if len(id) != 16 {
+		t.Fatalf("sessionID = %x, want 16 bytes", id)
+	}
+
+	if again := idUnder(salt, "h", "c", correctHuman); !bytes.Equal(again, id) {
+		t.Errorf("sessionID = %x, then %x; want the same each time", id, again)
 	}
 
 	mac := hmac.New(sha256.New, salt)
@@ -61,21 +66,19 @@ func TestSessionID(t *testing.T) {
 	}
 }
 
-// Sessions and their encodings. The second holds the first and the last times a visit may have.
+// Sessions and their encodings, which open with the format version, 1. The second holds the first and the last times a
+// visit may have.
 var encodedSessions = []struct {
 	session session
 	encoded []byte
 }{
 	{
 		session{class: correctHuman, host: "h", visits: []visit{{exit: "/b", last: 1}}},
-		[]byte{sessionVersion, 0, 1, 'h', 2, 2, '/', 'b'},
+		[]byte{1, 0, 1, 'h', 2, 2, '/', 'b'},
 	},
 	{
 		session{class: correctBot, visits: []visit{{last: firstVisitTime}, {exit: "/b", last: lastVisitTime}}},
-		[]byte{
-			sessionVersion, 1, 0, 0xff, 0xdb, 0x8f, 0xf9, 0xce, 0x03, 0, 0xfe, 0x85, 0xa2, 0xff, 0xdf, 0x0e, 2, '/',
-			'b',
-		},
+		[]byte{1, 1, 0, 0xff, 0xdb, 0x8f, 0xf9, 0xce, 0x03, 0, 0xfe, 0x85, 0xa2, 0xff, 0xdf, 0x0e, 2, '/', 'b'},
 	},
 }
 
@@ -138,26 +141,35 @@ func TestDistance(t *testing.T) {
 	}
 }
 
-// A page joins the open visit whose latest page is nearest, if no more than the timeout before or after it in whole
-// seconds; else it opens a visit, counted with its entry page, and the other visits stay open. The page becomes its
-// visit's latest unless it is older. Of two visits equally near, it joins the one whose latest page is before it.
+// A page joins the open visit whose latest page is nearest, if no more than the batch's timeout before or after it in
+// whole seconds; else it opens a visit, counted with its entry page, and the other visits stay open. The page becomes
+// its visit's latest unless it is older: one of the same second does too. Of two visits equally near, it joins the one
+// whose latest page is before it.
 func TestAddPage(t *testing.T) {
-	batch := batchIn(time.UTC, DefaultOptions())
 	start := base.Unix()
 	hour := int64(time.Hour / time.Second)
 
 	for _, tc := range []struct {
-		name   string
-		visits []visit
-		page   time.Time
-		want   []visit
-		opened bool
+		name    string
+		timeout time.Duration
+		visits  []visit
+		page    time.Time
+		want    []visit
+		opened  bool
 	}{
-		{"first page", nil, base, []visit{{"/p", start}}, true},
-		{"a timeout after", []visit{{"/a", start}}, base.Add(time.Hour), []visit{{"/p", start + hour}}, false},
-		{"a timeout before", []visit{{"/a", start + hour}}, base, []visit{{"/a", start + hour}}, false},
+		{"first page", time.Hour, nil, base, []visit{{"/p", start}}, true},
+		{"the same second", time.Hour, []visit{{"/a", start}}, base, []visit{{"/p", start}}, false},
+		{
+			"a timeout after", time.Hour,
+			[]visit{{"/a", start}},
+			base.Add(time.Hour),
+			[]visit{{"/p", start + hour}},
+			false,
+		},
+		{"a timeout before", time.Hour, []visit{{"/a", start + hour}}, base, []visit{{"/a", start + hour}}, false},
 		{
 			"a fraction past the timeout",
+			time.Hour,
 			[]visit{{"/a", start}},
 			base.Add(time.Hour + 999*time.Millisecond),
 			[]visit{{"/p", start + hour}},
@@ -165,13 +177,31 @@ func TestAddPage(t *testing.T) {
 		},
 		{
 			"a second past the timeout",
+			time.Hour,
 			[]visit{{"/a", start}},
 			base.Add(time.Hour + time.Second),
 			[]visit{{"/a", start}, {"/p", start + hour + 1}},
 			true,
 		},
 		{
+			"a shorter timeout after",
+			30 * time.Minute,
+			[]visit{{"/a", start}},
+			base.Add(30 * time.Minute),
+			[]visit{{"/p", start + hour/2}},
+			false,
+		},
+		{
+			"a second past a shorter timeout",
+			30 * time.Minute,
+			[]visit{{"/a", start}},
+			base.Add(30*time.Minute + time.Second),
+			[]visit{{"/a", start}, {"/p", start + hour/2 + 1}},
+			true,
+		},
+		{
 			"nearest of two, the later",
+			time.Hour,
 			[]visit{{"/a", start}, {"/b", start + hour*5/3}},
 			base.Add(55 * time.Minute),
 			[]visit{{"/a", start}, {"/b", start + hour*5/3}},
@@ -179,6 +209,7 @@ func TestAddPage(t *testing.T) {
 		},
 		{
 			"nearest of two, the earlier",
+			time.Hour,
 			[]visit{{"/a", start}, {"/b", start + hour*5/3}},
 			base.Add(45 * time.Minute),
 			[]visit{{"/p", start + hour*3/4}, {"/b", start + hour*5/3}},
@@ -186,6 +217,7 @@ func TestAddPage(t *testing.T) {
 		},
 		{
 			"two equally near, the earlier first",
+			time.Hour,
 			[]visit{{"/a", start}, {"/b", start + 2*hour}},
 			base.Add(time.Hour),
 			[]visit{{"/p", start + hour}, {"/b", start + 2*hour}},
@@ -193,12 +225,14 @@ func TestAddPage(t *testing.T) {
 		},
 		{
 			"two equally near, the later first",
+			time.Hour,
 			[]visit{{"/b", start + 2*hour}, {"/a", start}},
 			base.Add(time.Hour),
 			[]visit{{"/b", start + 2*hour}, {"/p", start + hour}},
 			false,
 		},
 	} {
+		batch := batchIn(time.UTC, Options{ValidCodes: []int{200}, VisitTimeout: tc.timeout})
 		tallies := map[string]tally{}
 		clientSession := session{class: correctHuman, host: "h", visits: slices.Clone(tc.visits)}
 		event := sessEvent{at: tc.page, class: correctHuman, client: "c", host: "h", path: "/p"}
@@ -234,7 +268,8 @@ func TestAddPageZone(t *testing.T) {
 }
 
 // A visit ends when it is more than the timeout behind its host's newest page in the batch, or more than abandonedAfter
-// before or after the batch's newest page, whatever its host. Then its exit counts and it leaves the session.
+// before or after the batch's newest page, whatever its host. Then it leaves the session and its exit counts once, in
+// the month of its latest page.
 func TestEndVisits(t *testing.T) {
 	batch := batchIn(time.UTC, DefaultOptions())
 	start := base.Unix()
@@ -262,10 +297,40 @@ func TestEndVisits(t *testing.T) {
 		newest := newestPages{all: tc.newest, byHost: map[string]int64{"h": tc.newest}}
 		ended := endVisits(&clientSession, newest, batch, tallies)
 
-		if (ended == 1) != tc.ends || (len(clientSession.visits) == 0) != tc.ends || (len(tallies) == 1) != tc.ends {
-			t.Errorf("%s: %d ended, %d left, %d exits; want ended = %v", tc.name, ended, len(clientSession.visits),
-				len(tallies), tc.ends)
+		if (ended == 1) != tc.ends || (len(clientSession.visits) == 0) != tc.ends {
+			t.Errorf("%s: %d ended, %d left; want ended = %v", tc.name, ended, len(clientSession.visits), tc.ends)
 		}
+
+		want := map[string]tally{}
+
+		if tc.ends {
+			month := time.Unix(tc.last, 0).UTC().Format("200601")
+			want[string(dimKey(tagExit, tc.host, month, "/p"))] = tally{{correctHuman, Counts{Visits: 1}}}
+		}
+
+		if !reflect.DeepEqual(tallies, want) {
+			t.Errorf("%s: exits = %+v, want %+v", tc.name, tallies, want)
+		}
+	}
+}
+
+// The newest time of all and of each host only rises, whatever the order of the pages, and a host's first page sets its
+// newest even before 1970.
+func TestNewestPagesAdd(t *testing.T) {
+	newest := newestPages{all: math.MinInt64, byHost: map[string]int64{}}
+	for _, added := range []struct {
+		host string
+		at   int64
+	}{{"a", 10}, {"b", 30}, {"a", 15}, {"b", 20}, {"a", 5}, {"c", -5}} {
+		newest.add(added.host, added.at)
+	}
+
+	if newest.all != 30 {
+		t.Errorf("newest of all = %d, want 30", newest.all)
+	}
+
+	if want := map[string]int64{"a": 15, "b": 30, "c": -5}; !reflect.DeepEqual(newest.byHost, want) {
+		t.Errorf("newest by host = %v, want %v", newest.byHost, want)
 	}
 }
 

@@ -31,17 +31,18 @@ import (
 	"testing"
 )
 
-// A day key gives its host and day, whether the host is empty or its length takes one byte of the key or two. A key of
-// another shape or with a day that does not exist is refused.
+// A day key gives its host and day, whether the host is empty or its length takes one byte of the key or two, even two
+// it does not need. A key of another shape or with a day that does not exist is refused.
 func TestSplitDay(t *testing.T) {
 	when := base.AddDate(0, 1, 2)
 	date := when.Format("20060102")
 	long := strings.Repeat("h", 200)
 
-	for host, length := range map[string]string{"": "\x00", "h": "\x01", long: "\xc8\x01"} {
+	for length, host := range map[string]string{"\x00": "", "\x01": "h", "\x81\x00": "h", "\xc8\x01": long} {
 		name, day, ok := splitDay([]byte(length + host + date))
 		if want := when.Format("2006-01-02"); !ok || name != host || day != want {
-			t.Errorf("splitDay of %.10q... = %.10q..., %q, %v; want %q", host, name, day, ok, want)
+			t.Errorf("splitDay of length %x and %.10q... = %.10q..., %q, %v; want %q", length, host, name, day, ok,
+				want)
 		}
 	}
 

@@ -65,7 +65,8 @@ func TestBandwidthCappedAcrossFlushes(t *testing.T) {
 	}
 }
 
-// A flush adds to the stored counters and empties the batch.
+// A flush adds to the stored counters and empties the batch: flushed again, it adds nothing. A client's page in each of
+// two flushes makes one visit.
 func TestFlushAdds(t *testing.T) {
 	db := openStore(t)
 	ev := from(ip(0), page("h", "/", 200, 3, base))
@@ -91,7 +92,6 @@ func TestFlushAdds(t *testing.T) {
 	}
 
 	flush(t, db, ev)
-	flush(t, db)
 
 	if got, want := totals(t, db, "h", "2000", Filter{}), withVisits(pageCounts(2, 6), 1); got != want {
 		t.Errorf("Totals = %+v, want %+v", got, want)
@@ -126,12 +126,18 @@ func batchOnBad(db *DB) *Batch {
 	return batch
 }
 
-// A flush onto a corrupt stored value fails and writes nothing of the batch: no counter, client or log state.
+// A flush onto a corrupt stored value fails, tells no page of a closed year, and writes nothing of the batch: no
+// counter, client or log state.
 func TestFlushCorrupt(t *testing.T) {
 	db := corruptStore(t)
 
-	if _, err := db.Flush(batchOnBad(db)); !errors.Is(err, errBadValue) {
+	closedYearPages, err := db.Flush(batchOnBad(db))
+	if !errors.Is(err, errBadValue) {
 		t.Fatalf("Flush: err = %v, want errBadValue", err)
+	}
+
+	if closedYearPages != 0 {
+		t.Errorf("the failed flush tells %d pages of a closed year, want 0", closedYearPages)
 	}
 
 	if got := totals(t, db, "good", "2000", Filter{}); got != (Counts{}) {

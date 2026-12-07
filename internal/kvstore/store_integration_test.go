@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,7 +103,7 @@ func storePath(t *testing.T) string {
 	return path
 }
 
-// Open creates the store file for its owner alone, with its buckets and its schema version.
+// Open creates the store file for its owner alone, with its buckets and its schema version, 1.
 func TestOpen(t *testing.T) {
 	path := storePath(t)
 
@@ -129,8 +130,8 @@ func TestOpen(t *testing.T) {
 			}
 		}
 
-		if schema := tx.Bucket(bktMeta).Get(metaSchema); !bytes.Equal(schema, []byte{schemaVersion}) {
-			t.Errorf("schema = %x, want %x", schema, schemaVersion)
+		if schema := tx.Bucket(bktMeta).Get(metaSchema); !bytes.Equal(schema, []byte{1}) {
+			t.Errorf("schema = %x, want 01", schema)
 		}
 
 		return nil
@@ -156,7 +157,19 @@ func TestOpenErrors(t *testing.T) {
 	}
 }
 
-// Open waits no longer than its timeout for a file held to write or to read.
+// Fails the test unless err is the lock timeout and says that another process holds the file.
+func checkHeld(t *testing.T, held string, err error) {
+	t.Helper()
+
+	if !errors.Is(err, berrors.ErrTimeout) {
+		t.Errorf("open of a store held to %s: err = %v, want the lock timeout", held, err)
+	} else if !strings.Contains(err.Error(), "another process holds it") {
+		t.Errorf("open of a store held to %s: err = %v, want it to say another process holds it", held, err)
+	}
+}
+
+// Open of a file held to write or to read fails with the lock timeout, saying that another process holds it, and opens
+// once the file is released.
 func TestOpenLocked(t *testing.T) {
 	path := storePath(t)
 
@@ -165,10 +178,8 @@ func TestOpenLocked(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	if _, err := Open(path, 50*time.Millisecond, "UTC"); !errors.Is(err, berrors.ErrTimeout) {
-		t.Errorf("open of a store held to write: err = %v, want the lock timeout", err)
-	}
-
+	_, err = Open(path, 50*time.Millisecond, "UTC")
+	checkHeld(t, "write", err)
 	closeStore(t, db)
 
 	reader, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
@@ -176,9 +187,8 @@ func TestOpenLocked(t *testing.T) {
 		t.Fatalf("bolt open to read: %v", err)
 	}
 
-	if _, err := Open(path, 50*time.Millisecond, "UTC"); !errors.Is(err, berrors.ErrTimeout) {
-		t.Errorf("open of a store held to read: err = %v, want the lock timeout", err)
-	}
+	_, err = Open(path, 50*time.Millisecond, "UTC")
+	checkHeld(t, "read", err)
 
 	if err := reader.Close(); err != nil {
 		t.Fatalf("bolt close: %v", err)
@@ -201,7 +211,7 @@ func TestOpenSchema(t *testing.T) {
 		{[]byte{}, errSchemaCorrupt},
 		{[]byte{0}, errSchemaCorrupt},
 		{[]byte{schemaVersion, 0}, errSchemaCorrupt},
-		{[]byte{schemaVersion + 1}, errSchemaNewer},
+		{[]byte{2}, errSchemaNewer},
 	} {
 		path := storePath(t)
 		setMeta(t, path, metaSchema, tc.v)
@@ -354,11 +364,13 @@ func TestClosedStore(t *testing.T) {
 	}
 }
 
-// A store's salt is generated once, kept across opens and its own.
+// A store's salt is 16 bytes, generated on its first open, kept on reopening and its own.
 func TestSalt(t *testing.T) {
 	salts := make([][]byte, 0, 4)
 
-	for _, path := range []string{storePath(t), storePath(t)} {
+	for range 2 {
+		path := filepath.Join(t.TempDir(), "kirika.db")
+
 		for range 2 {
 			db, err := Open(path, time.Second, "UTC")
 			if err != nil {
@@ -370,12 +382,12 @@ func TestSalt(t *testing.T) {
 		}
 	}
 
-	if len(salts[0]) != saltLen {
-		t.Errorf("salt of %d bytes, want %d", len(salts[0]), saltLen)
+	if len(salts[0]) != 16 {
+		t.Errorf("salt of %d bytes, want 16", len(salts[0]))
 	}
 
 	if !bytes.Equal(salts[0], salts[1]) {
-		t.Error("the salt changed on reopening")
+		t.Errorf("the salt of the first open, %x, changed on reopening to %x", salts[0], salts[1])
 	}
 
 	if bytes.Equal(salts[0], salts[2]) {
@@ -450,6 +462,15 @@ func refuses(zone string, err error) bool {
 	return err != nil && (zone == "Nowhere/Nothing" || errors.Is(err, errLocalZone))
 }
 
+// Returns, for a failure message, the error refuses wants for zone.
+func refusal(zone string) string {
+	if zone == "Nowhere/Nothing" {
+		return "an error"
+	}
+
+	return "errLocalZone"
+}
+
 // A new store with no zone configured takes the environment's, and is refused when that is Local, localtime or a zone
 // the system does not know.
 func TestOpenZoneEnvironment(t *testing.T) {
@@ -457,7 +478,7 @@ func TestOpenZoneEnvironment(t *testing.T) {
 		t.Setenv("TZ", zone)
 
 		if _, _, err := openZone(t, filepath.Join(t.TempDir(), "kirika.db"), ""); !refuses(zone, err) {
-			t.Errorf("system zone %s: err = %v", zone, err)
+			t.Errorf("system zone %s: err = %v, want %s", zone, err, refusal(zone))
 		}
 	}
 
@@ -476,7 +497,7 @@ func TestOpenZoneConfigured(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kirika.db")
 	for _, zone := range refusedZones {
 		if _, _, err := openZone(t, path, zone); !refuses(zone, err) {
-			t.Errorf("configured zone %s: err = %v", zone, err)
+			t.Errorf("configured zone %s: err = %v, want %s", zone, err, refusal(zone))
 		}
 	}
 
@@ -523,7 +544,7 @@ func TestOpenZoneStoredRefused(t *testing.T) {
 		setMeta(t, path, metaZone, []byte(zone))
 
 		if _, _, err := openZone(t, path, ""); !refuses(zone, err) {
-			t.Errorf("stored zone %s: err = %v", zone, err)
+			t.Errorf("stored zone %s: err = %v, want %s", zone, err, refusal(zone))
 		}
 
 		if got, replaced, err := openZone(t, path, "UTC"); got != "UTC" || replaced != zone {
@@ -603,22 +624,6 @@ func TestOpenPlainZoneStored(t *testing.T) {
 			t.Errorf("stored right/Africa/Nairobi, opened with %q: %q, replacing %q, %v; "+
 				"want Africa/Nairobi, replacing none", zone, got, replaced, err)
 		}
-	}
-}
-
-// The text of a file is read whole, and a missing file is an error.
-func TestReadText(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "timezone")
-	if err := os.WriteFile(path, []byte("America/Halifax\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	if got, err := readText(path); got != "America/Halifax\n" || err != nil {
-		t.Errorf("readText = %q, %v; want the file's text", got, err)
-	}
-
-	if _, err := readText(path + ".missing"); err == nil {
-		t.Error("readText of a missing file: no error")
 	}
 }
 

@@ -26,7 +26,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,11 +34,6 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 	bolt "go.etcd.io/bbolt"
 )
-
-// Reports whether got is within 5% of want, about three times the sketch's standard error.
-func near(got uint64, want int) bool {
-	return math.Abs(float64(got)-float64(want)) <= 0.05*float64(want)
-}
 
 // Returns the unique visitors of a host over a period under filter, failing the test on error.
 func unique(t *testing.T, db *DB, host, period string, filter Filter) uint64 {
@@ -410,31 +404,28 @@ func TestClosedYearCorrupt(t *testing.T) {
 	}
 }
 
-// A stored year key of another size is replaced by a new one.
-func TestYearKeyReplaced(t *testing.T) {
+// A page of February of the year 1 closes the year 0, a last closed year the next flush reads.
+func TestClosedYearZero(t *testing.T) {
 	db := openStore(t)
-	putRaw(t, db, bktKeys, []byte("2000"), []byte{1})
-	flush(t, db, visits("h", 0, 10, base)...)
+	february := base.AddDate(-1999, 1, 0)
+	flush(t, db, page("h", "/", 200, 1, february))
 
-	if key := storedYearKey(t, db, "2000"); len(key) != yearKeyLen {
-		t.Errorf("year key %x, want %d bytes", key, yearKeyLen)
+	err := db.file.View(func(tx *bolt.Tx) error {
+		if stored := tx.Bucket(bktMeta).Get(metaClosed); string(stored) != "0" {
+			t.Errorf("last closed year %q, want 0", stored)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("view: %v", err)
 	}
-}
 
-// Returns stored values that are no sketch this build reads, by what is wrong with each.
-func unreadableSketches(t *testing.T) map[string][]byte {
-	t.Helper()
+	b := db.NewBatch(DefaultOptions())
+	b.Apply(page("h", "/", 200, 1, february.AddDate(0, 1, 0)))
 
-	dense := blob(t, hllPrecision, 20000)
-
-	return map[string][]byte{
-		"not a sketch":        []byte("not a sketch"),
-		"other precision":     blob(t, 14, 100),
-		"cut":                 dense[:len(dense)-1],
-		"trailing byte":       append(bytes.Clone(dense), 0),
-		"unknown version":     append([]byte{9}, dense[1:]...),
-		"unknown sparse flag": append(append([]byte(nil), dense[:3]...), append([]byte{2}, dense[4:]...)...),
-		"register too high":   append(bytes.Clone(dense[:len(dense)-1]), 64),
+	if _, err := db.Flush(b); err != nil {
+		t.Errorf("flush after the year 0 closed: %v", err)
 	}
 }
 

@@ -32,6 +32,7 @@ func TestCanonicalURI(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"/a/b", "/a/b"},
 		{"%7E/%7e", "~/~"},
+		{"/%4a", "/J"},
 		{"/%41%5A%61%7A%30%39%2D%2E%5F", "/AZaz09-._"},
 		{"/%25%2f%3a%40%5b%5D%21%3D%3F%23", "/%25%2F%3A%40%5B%5D%21%3D%3F%23"},
 		{"/%20%22%3c%3E%5C%5e%60%7B%7c%7D%00%1F%7F", "/%20%22%3C%3E%5C%5E%60%7B%7C%7D%00%1F%7F"},
@@ -71,8 +72,12 @@ func TestCanonicalURIForm(t *testing.T) {
 		}
 
 		got := canonicalURI(string(in))
-		if again := canonicalURI(got); again != got || !canonical(got) {
-			t.Fatalf("canonicalURI(%q) = %q, converted again %q", in, got, again)
+		if !canonical(got) {
+			t.Fatalf("canonicalURI(%q) = %q, not in the canonical form", in, got)
+		}
+
+		if again := canonicalURI(got); again != got {
+			t.Fatalf("canonicalURI(%q) = %q, which converted again gives %q", in, got, again)
 		}
 	}
 }

@@ -59,6 +59,7 @@ func TestExtension(t *testing.T) {
 		"/v1.2/docs":     "",
 		"/x.tar.gz":      "gz",
 		"/.htaccess":     "htaccess",
+		".css":           "css",
 		"/dir.d/file":    "",
 		"png":            "",
 	} {

@@ -706,6 +706,8 @@ func TestClip(t *testing.T) {
 		{"an escape after the cut", "/" + strings.Repeat("%C3%A9", maxValueLen), maxValueLen},
 		{"a cut in an escape", "/x" + strings.Repeat("%C3%A9", maxValueLen), maxValueLen - 2},
 		{"a cut after a percent sign", "/xy" + strings.Repeat("%C3%A9", maxValueLen), maxValueLen - 1},
+		// The cut falls between "%2" and a percent sign, which starts no escape that holds the cut.
+		{"a cut before a percent sign", strings.Repeat("x", maxValueLen-2) + "%2%41", maxValueLen - 2},
 	} {
 		if got := clip(tc.value); got != tc.value[:tc.want] {
 			t.Errorf("clip of %s is %d bytes, want %d", tc.name, len(got), tc.want)
@@ -729,8 +731,29 @@ func TestApplyClips(t *testing.T) {
 	for _, tag := range []string{tagURL, tagRef} {
 		got := countedIn(batch, encKey(tag, short, base.Format("200601")), correctHuman)
 		if got[long[:maxValueLen]].Hits != 1 {
-			t.Errorf("values of %q = %d, want the clipped one", tag, len(got))
+			hitsByLength := map[int]int64{}
+			for value, counts := range got {
+				hitsByLength[len(value)] = counts.Hits
+			}
+
+			t.Errorf("hits of %q by value length = %v, want 1 at %d bytes", tag, hitsByLength, maxValueLen)
 		}
+	}
+}
+
+// Only a correct page with a client goes to the visits, with the client in its canonical form and the path as the URLs
+// count it: without its query, and an index page under its directory.
+func TestApplyEvents(t *testing.T) {
+	batch := applied(
+		page("h", "/", 200, 1, base),
+		from("192.0.2.1", page("h", "/missing", 404, 1, base)),
+		from("192.0.2.2", page("h", "/logo.png", 200, 1, base)),
+		from("::ffff:192.0.2.3", page("h", "/index.html?from=x", 200, 1, base)),
+	)
+
+	want := []sessEvent{{at: base, class: correctHuman, client: "192.0.2.3", host: "h", path: "/"}}
+	if !reflect.DeepEqual(batch.events, want) {
+		t.Errorf("events = %+v, want %+v", batch.events, want)
 	}
 }
 
@@ -753,6 +776,24 @@ func TestNewestPage(t *testing.T) {
 
 	if want := map[int]int{newYear.In(zone).Year(): 2}; !reflect.DeepEqual(batch.clientPages, want) {
 		t.Errorf("pages with a client by year %v, want %v", batch.clientPages, want)
+	}
+}
+
+// A batch with neither counters nor log states returns 0 pages of a closed year and no error, and opens no transaction:
+// this store has no file to open one on.
+func TestFlushEmpty(t *testing.T) {
+	var (
+		closedYearPages int
+		err             error
+	)
+
+	flushEmpty := func() { closedYearPages, err = (&DB{}).Flush(batchIn(time.UTC, DefaultOptions())) }
+	if text := panicOf(flushEmpty); text != "" {
+		t.Fatalf("Flush of an empty batch opened a transaction: %s", text)
+	}
+
+	if closedYearPages != 0 || err != nil {
+		t.Errorf("Flush of an empty batch = %d, %v; want 0, nil", closedYearPages, err)
 	}
 }
 

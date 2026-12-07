@@ -168,6 +168,25 @@ func TestTouchedSessionEnds(t *testing.T) {
 	}
 }
 
+// Two stored sessions that the flush adds no page to and whose visits end in it are both deleted, so each exit counts
+// once.
+func TestUntouchedSessionsEnd(t *testing.T) {
+	db := openStore(t)
+	flush(t, db, req("h", "192.0.2.1", "/a", at(1, 10)), req("h", "192.0.2.2", "/b", at(1, 10)))
+	flush(t, db, req("h", "192.0.2.3", "/c", at(1, 12)))
+
+	if got := sessionCount(t, db); got != 1 {
+		t.Errorf("%d sessions after both visits ended, want 1", got)
+	}
+
+	flush(t, db, req("h", "192.0.2.3", "/c", at(1, 12).Add(10*time.Minute)))
+
+	want := map[string]Counts{"/a": {Visits: 1}, "/b": {Visits: 1}}
+	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("exit pages = %+v, want %+v", got, want)
+	}
+}
+
 // A session carries over between batches, by the log's time: these requests are years older than the clock.
 func TestVisitAcrossFlushes(t *testing.T) {
 	db := openStore(t)

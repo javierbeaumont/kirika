@@ -55,24 +55,33 @@ func TestEncKey(t *testing.T) {
 	}
 }
 
-// Add caps each counter at math.MaxInt64.
+// Add caps each counter at math.MaxInt64, which adding 1 to it already passes.
 func TestCountsAdd(t *testing.T) {
-	sum := Counts{HitBandwidth: math.MaxInt64, Hits: 1, PageBandwidth: 5, Pages: math.MaxInt64 - 1, Visits: 7}
-	sum.Add(Counts{
-		HitBandwidth: math.MaxInt64, Hits: 2, PageBandwidth: math.MaxInt64, Pages: 1, Visits: math.MaxInt64 - 1,
-	})
+	for _, tc := range []struct{ sum, more, want Counts }{
+		{
+			Counts{HitBandwidth: math.MaxInt64, Hits: 1, PageBandwidth: 5, Pages: math.MaxInt64 - 1, Visits: 7},
+			Counts{
+				HitBandwidth: math.MaxInt64, Hits: 2, PageBandwidth: math.MaxInt64, Pages: 1, Visits: math.MaxInt64 - 1,
+			},
+			Counts{math.MaxInt64, 3, math.MaxInt64, math.MaxInt64, math.MaxInt64},
+		},
+		{Counts{Hits: math.MaxInt64}, Counts{Hits: 1}, Counts{Hits: math.MaxInt64}},
+	} {
+		sum := tc.sum
+		sum.Add(tc.more)
 
-	if want := (Counts{math.MaxInt64, 3, math.MaxInt64, math.MaxInt64, math.MaxInt64}); sum != want {
-		t.Errorf("Add = %+v, want %+v", sum, want)
+		if sum != tc.want {
+			t.Errorf("%+v plus %+v = %+v, want %+v", tc.sum, tc.more, sum, tc.want)
+		}
 	}
 }
 
-// Add sums a negative counter, capped at math.MinInt64.
+// Add sums a negative counter, capped at math.MinInt64, which adding -1 to it already passes.
 func TestCountsAddNegative(t *testing.T) {
-	sum := Counts{Hits: 5, Visits: math.MinInt64 + 1}
-	sum.Add(Counts{Hits: -1, Visits: -2})
+	sum := Counts{Hits: 5, Pages: math.MinInt64, Visits: math.MinInt64 + 1}
+	sum.Add(Counts{Hits: -1, Pages: -1, Visits: -2})
 
-	if want := (Counts{Hits: 4, Visits: math.MinInt64}); sum != want {
+	if want := (Counts{Hits: 4, Pages: math.MinInt64, Visits: math.MinInt64}); sum != want {
 		t.Errorf("Add = %+v, want %+v", sum, want)
 	}
 }
@@ -90,21 +99,19 @@ func TestTallyAdd(t *testing.T) {
 	}
 }
 
-// Tallies and their encodings.
+// Tallies and their encodings, which open with the format version, 1.
 var encodedTallies = []struct {
 	counters tally
 	encoded  []byte
 }{
-	{tally{{0, Counts{}}}, []byte{countVersion, 0, 0, 0, 0, 0, 0}},
+	{tally{{0, Counts{}}}, []byte{1, 0, 0, 0, 0, 0, 0}},
 	{
 		tally{{1, Counts{4, 2, 3, 1, 5}}, {numClasses - 1, Counts{HitBandwidth: 9}}},
-		[]byte{countVersion, 1, 4, 2, 3, 1, 5, numClasses - 1, 9, 0, 0, 0, 0},
+		[]byte{1, 1, 4, 2, 3, 1, 5, numClasses - 1, 9, 0, 0, 0, 0},
 	},
 	{
 		tally{{2, Counts{math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64, math.MaxInt64}}},
-		append(
-			[]byte{countVersion, 2}, bytes.Repeat([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, 5)...,
-		),
+		append([]byte{1, 2}, bytes.Repeat([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, 5)...),
 	},
 }
 
@@ -128,7 +135,8 @@ func TestDecodeTally(t *testing.T) {
 }
 
 // A value of another format, with no class, an unknown one or classes out of order, with a counter missing, cut or over
-// math.MaxInt64, or with more pages than hits or more page bytes than bytes is refused.
+// math.MaxInt64, with more pages than hits or more page bytes than bytes, or with a byte after its last class is
+// refused.
 func TestDecodeTallyRefuses(t *testing.T) {
 	// The page bytes overflow: as an int64 they would be -1, which no other check refuses.
 	maxUint := append([]byte{countVersion, 0, 0, 0}, bytes.Repeat([]byte{0xff}, 9)...)
@@ -148,6 +156,7 @@ func TestDecodeTallyRefuses(t *testing.T) {
 		"uvarint overflow": append([]byte{countVersion, 0}, bytes.Repeat([]byte{0xff}, 11)...),
 		"pages over hits":  {countVersion, 0, 0, 1, 0, 2, 0},
 		"page bytes over":  {countVersion, 0, 1, 0, 2, 0, 0},
+		"trailing byte":    {countVersion, 0, 0, 0, 0, 0, 0, 0}, // read as a repeated class
 	} {
 		if _, err := decodeTally(encoded); !errors.Is(err, errBadValue) {
 			t.Errorf("%s %x: err = %v, want errBadValue", name, encoded, err)
