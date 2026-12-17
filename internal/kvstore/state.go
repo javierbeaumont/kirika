@@ -34,11 +34,13 @@ const stateVersion = 1
 var errBadState = errors.New("kvstore: corrupt or unknown log state")
 
 // LogState is where reading a log stopped: the number and offset of the last line read, and a checksum of that line,
-// which tells whether the path still holds that log.
+// which tells whether the path still holds that log; and the time of the last dated line read, which tells the rotated
+// files written after it.
 type LogState struct {
-	Line   int64 // counted from 1; 0 when no line of the log was read yet, where Offset and Sum may name another's
+	Line   int64 // counted from 1; 0 when no line of the log was read yet, where the others may name another's
 	Offset int64
 	Sum    [8]byte
+	Unix   int64 // in seconds; 0 when no dated line was read
 }
 
 // SetState sets the state of the log at path, which DB.Flush writes with the batch.
@@ -77,10 +79,11 @@ func writeState(bucket bucketWriter, state map[string]LogState) error {
 	return nil
 }
 
-// Writes s as its format version, its line and its offset as varints, then its checksum.
+// Writes s as its format version, its line, its offset and its time as varints, then its checksum.
 func encodeState(s LogState) []byte {
 	b := binary.AppendVarint([]byte{stateVersion}, s.Line)
 	b = binary.AppendVarint(b, s.Offset)
+	b = binary.AppendVarint(b, s.Unix)
 
 	return append(b, s.Sum[:]...)
 }
@@ -97,12 +100,17 @@ func decodeState(b []byte) (s LogState, ok bool) {
 	}
 
 	off, m := binary.Varint(b[1+n:])
-	if m <= 0 || len(b) != 1+n+m+len(s.Sum) {
+	if m <= 0 {
 		return LogState{}, false
 	}
 
-	s.Line, s.Offset = line, off
-	copy(s.Sum[:], b[1+n+m:])
+	unix, k := binary.Varint(b[1+n+m:])
+	if k <= 0 || len(b) != 1+n+m+k+len(s.Sum) {
+		return LogState{}, false
+	}
+
+	s.Line, s.Offset, s.Unix = line, off, unix
+	copy(s.Sum[:], b[1+n+m+k:])
 
 	return s, true
 }

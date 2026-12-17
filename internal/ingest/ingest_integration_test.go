@@ -134,13 +134,18 @@ func newReader(t *testing.T, db *kvstore.DB, path string, parse logparse.Parser,
 	return logReader
 }
 
-// Returns a reader of the NCSA log at path into db, with the default options, the default host h and the clock at base.
+// The glob of the tests' rotated files: logrotate's names of access.log, numbered or dated after a dot.
+var rotatedGlobs = []string{"access.log.*"}
+
+// Returns a reader of the NCSA log at path into db, with the default options, the default host h, the clock at base and
+// rotatedGlobs.
 func reader(t *testing.T, db *kvstore.DB, path string) *Reader {
 	t.Helper()
 
 	options := DefaultOptions()
 	options.DefaultHost = "h"
 	options.Now = func() time.Time { return base }
+	options.Rotated = rotatedGlobs
 
 	return newReader(t, db, path, logparse.ParseNCSA, options)
 }
@@ -153,6 +158,7 @@ func loggedReader(t *testing.T, db *kvstore.DB, path string, parse logparse.Pars
 	options.DefaultHost = "h"
 	options.Log = slog.New(slog.NewTextHandler(logged, nil))
 	options.Now = func() time.Time { return base }
+	options.Rotated = rotatedGlobs
 
 	return newReader(t, db, path, parse, options)
 }
@@ -950,7 +956,7 @@ func TestRotateNoState(t *testing.T) {
 	}
 }
 
-// Returns the state of no line read that keeps the last line of gets(0, lines).
+// Returns the state of no line read that keeps the last line of gets(0, lines), dated base.
 func noLineState(t *testing.T, lines int) kvstore.LogState {
 	t.Helper()
 
@@ -959,7 +965,7 @@ func noLineState(t *testing.T, lines int) kvstore.LogState {
 		t.Fatalf("next: %v", err)
 	}
 
-	return kvstore.LogState{Offset: int64(len(gets(0, lines-1))), Sum: last.sum}
+	return kvstore.LogState{Offset: int64(len(gets(0, lines-1))), Sum: last.sum, Unix: base.Unix()}
 }
 
 // A state of no line read takes the log from its start, even when its first line has the state's checksum.

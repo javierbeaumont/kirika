@@ -22,7 +22,6 @@ package ingest
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -31,7 +30,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -57,20 +55,6 @@ func otherCompression(head []byte) bool {
 	return bzip2 || bytes.HasPrefix(head, xzMagic) || bytes.HasPrefix(head, zstdMagic)
 }
 
-// Returns the globs of the rotated files of the log named base: logrotate's numbered names and its dated ones, and
-// Caddy's, which put a time between the name and its extension. Each wants digits after the log's name, and Caddy's its
-// default time, so that another log beside it, such as access-api.log or access-8080.log, does not match.
-func defaultRotated(base string) []string {
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-
-	return []string{
-		escapeGlob(base) + ".[0-9]*",
-		escapeGlob(base) + "-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*",
-		escapeGlob(stem) + "-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*" + escapeGlob(ext) + "*",
-	}
-}
-
 // Returns name with the characters filepath.Match reads as a pattern escaped: each of *, ? and [ in a class of its own,
 // which Windows takes too, and a backslash with a backslash, but on Windows, where it separates paths.
 func escapeGlob(name string) string {
@@ -92,18 +76,29 @@ func escapeGlob(name string) string {
 
 // A rotated file of the log, open, so that a rotation after it was found does not change the file read.
 type rotatedFile struct {
-	file *os.File
-	info fs.FileInfo
-	name string
+	file  *os.File
+	first time.Time // of its first dated line
+	info  fs.FileInfo
+	name  string
 }
 
-// Returns the regular files r.rotated matches, open, newest first, but current. Of two names of one file, or of a file
-// and its gzip copy, it keeps one: the first, or the copy's source. It warns of a file it cannot open. The caller
-// closes the files.
-func (r *Reader) rotatedFiles(current *os.File) ([]rotatedFile, error) {
+// A rotated file left out of the search, as firstTime finds no time for it, and why.
+type leftOut struct {
+	err      error
+	modified time.Time
+	name     string
+}
+
+// Returns the regular files r.rotated matches, but current: those firstTime dates, open and newest first, and the
+// others, but empty ones. Of two names of one file, or of a file and its gzip copy, it keeps one: the first, or the
+// copy's source. It warns of a file it cannot open. Once ctx ends, it closes the files and fails with ctx's error. The
+// caller closes the files.
+func (r *Reader) rotatedFiles(ctx context.Context, current *os.File, limit time.Time) (dated []rotatedFile,
+	left []leftOut, err error,
+) {
 	currentInfo, err := current.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var files []rotatedFile
@@ -113,7 +108,7 @@ func (r *Reader) rotatedFiles(current *os.File) ([]rotatedFile, error) {
 		if err != nil {
 			closeRotated(files)
 
-			return nil, err
+			return nil, nil, err
 		}
 
 		for _, name := range names {
@@ -134,14 +129,39 @@ func (r *Reader) rotatedFiles(current *os.File) ([]rotatedFile, error) {
 		return copied
 	})
 
-	slices.SortFunc(files, newerFirst)
+	dated = files[:0]
 
-	return files, nil
+	for i, file := range files {
+		if err := ctx.Err(); err != nil {
+			closeRotated(dated)
+			closeRotated(files[i:])
+
+			return nil, nil, err
+		}
+
+		if file.first, err = r.firstTime(file, limit); err == nil {
+			dated = append(dated, file)
+
+			continue
+		}
+
+		if !errors.Is(err, errEmpty) {
+			left = append(left, leftOut{err: err, modified: file.info.ModTime(), name: file.name})
+		}
+
+		_ = file.file.Close() // read only: a failed close loses nothing
+	}
+
+	slices.SortFunc(dated, newerFirst)
+
+	return dated, left, nil
 }
 
 // Returns the file name open, unless it is no regular file, current, one of files or gone; it warns of one it cannot
 // open.
-func (r *Reader) openRotated(name string, currentInfo fs.FileInfo, files []rotatedFile) (rotatedFile, bool) {
+func (r *Reader) openRotated(name string, currentInfo fs.FileInfo, files []rotatedFile) (rotated rotatedFile,
+	ok bool,
+) {
 	file, err := os.Open(name)
 	if errors.Is(err, fs.ErrNotExist) { // compressed or deleted since the glob
 		return rotatedFile{}, false
@@ -161,7 +181,7 @@ func (r *Reader) openRotated(name string, currentInfo fs.FileInfo, files []rotat
 		return rotatedFile{}, false
 	}
 
-	return rotatedFile{file, info, name}, true
+	return rotatedFile{file: file, info: info, name: name}, true
 }
 
 // Closes files.
@@ -171,11 +191,10 @@ func closeRotated(files []rotatedFile) {
 	}
 }
 
-// Orders the rotated files a and b newer first: two of logrotate's numbered names of one log by their number, the lower
-// the newer, as its compression may change a file's time; any other two by time, then by name, the later the newer, as
-// dates and times sort.
+// Orders the rotated files a and b newer first: by the time of their first dated line, as neither their names nor their
+// modification times are sure to follow their order; then by modification time, then by name, the later the newer.
 func newerFirst(a, b rotatedFile) int {
-	if order, ok := byNumber(a.name, b.name); ok {
+	if order := b.first.Compare(a.first); order != 0 {
 		return order
 	}
 
@@ -186,64 +205,125 @@ func newerFirst(a, b rotatedFile) int {
 	return strings.Compare(b.name, a.name)
 }
 
-// Orders a and b by the number logrotate gives them, the lower first, if both have one after the same name.
-func byNumber(a, b string) (order int, ok bool) {
-	logA, numberA, okA := rotationNumber(a)
-	logB, numberB, okB := rotationNumber(b)
+// The most bytes of a rotated file's start a read looks through for its first dated line: room for a line of maxLine
+// bytes and a dated one after it.
+const firstBytes = 2 * maxLine
 
-	if !okA || !okB || logA != logB {
-		return 0, false
+// Why firstTime finds no time for a rotated file, but an error of its content.
+var (
+	errEmpty            = errors.New("empty")
+	errNoDatedLine      = errors.New("no dated line at its start")
+	errOtherCompression = errors.New("compressed in a format a read cannot take")
+)
+
+// Why readRotated leaves out a rotated file when none holds the last line read.
+var errNotAfter = errors.New("starts no later than the second of the last line read, so it may repeat lines counted")
+
+// Returns the time of the first whole line at the rotated file's start that the parser takes with a date badTime
+// allows, whatever its method; else an error that says why there is none.
+func (r *Reader) firstTime(rotated rotatedFile, limit time.Time) (time.Time, error) {
+	text, _, err := r.rotatedText(rotated)
+	if err != nil {
+		return time.Time{}, err
 	}
 
-	return cmp.Compare(numberA, numberB), true
+	lines := bufio.NewReader(io.LimitReader(text, firstBytes))
+
+	var length int64
+
+	for {
+		logLine, size, more, err := next(lines, 0)
+		if err != nil {
+			return time.Time{}, err
+		}
+
+		length += size
+
+		switch {
+		case !more && length == 0:
+			return time.Time{}, errEmpty
+		case !more:
+			return time.Time{}, errNoDatedLine
+		}
+
+		if event, err := r.parse(logLine.text); err == nil && !badTime(event.Time, limit, r.db.Location()) {
+			return event.Time, nil
+		}
+	}
 }
 
-// Returns the name of the log and the number logrotate gives the file name, as access.log and 2 in access.log.2.gz: the
-// digits after its last dot, which follows no digit, as the dot in a time's milliseconds does.
-func rotationNumber(name string) (log string, number int, ok bool) {
-	name = strings.TrimSuffix(name, ".gz")
-	dot := strings.LastIndexByte(name, '.')
-
-	if dot < 1 || name[dot-1] >= '0' && name[dot-1] <= '9' {
-		return "", 0, false
+// Returns the text of the rotated file from its start, through gzip, and whether it is gzip; else an error,
+// errOtherCompression for another compressed format.
+func (r *Reader) rotatedText(rotated rotatedFile) (text *bufio.Reader, zipped bool, err error) {
+	if _, err := rotated.file.Seek(0, io.SeekStart); err != nil {
+		return nil, false, err
 	}
 
-	number, err := strconv.Atoi(name[dot+1:])
+	text = bufio.NewReader(contentReader{rotated.file})
+	head, _ := text.Peek(magicLen) // an error comes back on the next read
 
-	return name[:dot], number, err == nil
+	switch {
+	case bytes.HasPrefix(head, gzipMagic):
+		unzipped, err := gzip.NewReader(text)
+		if err != nil {
+			return nil, false, err
+		}
+
+		return bufio.NewReader(contentReader{unzipped}), true, nil
+	case otherCompression(head):
+		return nil, false, errOtherCompression
+	}
+
+	return text, false, nil
 }
 
-// Reads the rest of the rotated file that holds state's line, then each rotated file newer than it, as readNewer does,
-// and reports whether it found that line. A state of no line read names the last line of the log before, which a read
-// looks for the same way. It warns when no rotated file it can read holds a line of the log it read last: lines written
-// since may be lost.
+// Reads the rest of the rotated file that holds state's line, then each rotated file newer than it, as readNewer does;
+// when none holds it and the state has a time, it reads whole the files that start after that second, and warns of each
+// of the others modified in or after it. It reports whether it read a rotated file. A state of no line read names the
+// last line of the log before, which a read looks for the same way. When a file holds that line, it warns of each file
+// left out that may hold lines written after it. Else, when the state has a time or names a line of the log it read
+// last, it warns of each file left out modified after that time, or of all with no time; and when it names such a line,
+// that lines written since may be lost.
 func (r *Reader) readRotated(ctx context.Context, current *os.File, state kvstore.LogState, limit time.Time,
 	progress *scan,
 ) (bool, error) {
-	files, err := r.rotatedFiles(current)
+	files, left, err := r.rotatedFiles(ctx, current, limit)
 	if err != nil {
 		return false, err
 	}
 
 	defer closeRotated(files)
 
-	unread := make([]bool, len(files))
+	var dated time.Time
+	if state.Unix != 0 {
+		dated = time.Unix(state.Unix, 0)
+	}
 
 	for i, file := range files {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 
-		got, err := r.readRotatedFile(ctx, file, &state, limit, progress)
+		if state.Offset < 0 { // no line to look for
+			break
+		}
+
+		found, err := r.readRotatedFile(ctx, file, &state, limit, progress)
 		if err != nil {
 			return false, err
 		}
 
-		if got == taken {
-			return true, r.readNewer(ctx, files[:i], unread, limit, progress)
-		}
+		if found {
+			r.warnLeftOut(left, laterOf(file.first, dated))
 
-		unread[i] = got == skipped
+			_, err := r.readNewer(ctx, files[:i], limit, progress)
+
+			return true, err
+		}
+	}
+
+	if state.Line > 0 || !dated.IsZero() {
+		r.warnLeftOut(left, dated)
 	}
 
 	if state.Line > 0 {
@@ -251,24 +331,56 @@ func (r *Reader) readRotated(ctx context.Context, current *os.File, state kvstor
 			"rotated", r.rotated)
 	}
 
-	return false, nil
-}
+	if dated.IsZero() {
+		return false, nil
+	}
 
-// Reads each of files whole, oldest first, but those unread marks; files come newest first.
-func (r *Reader) readNewer(ctx context.Context, files []rotatedFile, unread []bool, limit time.Time,
-	progress *scan,
-) error {
-	for i, file := range slices.Backward(files) {
-		if unread[i] {
-			continue
-		}
+	newer := slices.IndexFunc(files, func(file rotatedFile) bool { return file.first.Unix() <= state.Unix })
+	if newer < 0 {
+		newer = len(files)
+	}
 
-		if _, err := r.readRotatedFile(ctx, file, nil, limit, progress); err != nil {
-			return err
+	for _, file := range files[newer:] {
+		if !file.info.ModTime().Before(dated) {
+			r.notRead(file.name, errNotAfter)
 		}
 	}
 
-	return nil
+	return r.readNewer(ctx, files[:newer], limit, progress)
+}
+
+// Returns the later of a and b.
+func laterOf(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+
+	return b
+}
+
+// Warns of each file left out modified after since.
+func (r *Reader) warnLeftOut(left []leftOut, since time.Time) {
+	for _, file := range left {
+		if file.modified.After(since) {
+			r.notRead(file.name, file.err)
+		}
+	}
+}
+
+// Reads each of files whole, oldest first, and reports whether it read one; files come newest first.
+func (r *Reader) readNewer(ctx context.Context, files []rotatedFile, limit time.Time, progress *scan) (bool, error) {
+	read := false
+
+	for _, file := range slices.Backward(files) {
+		got, err := r.readRotatedFile(ctx, file, nil, limit, progress)
+		if err != nil {
+			return read, err
+		}
+
+		read = read || got
+	}
+
+	return read, nil
 }
 
 // An error of a rotated file's content, which ends the read of that file only.
@@ -288,70 +400,42 @@ func (c contentReader) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
-// What a read made of a rotated file.
-type rotatedRead int
-
-const (
-	missed  rotatedRead = iota // it did not hold the line sought
-	taken                      // its lines after the one sought, or all of them
-	skipped                    // compressed in another format than gzip, or with a gzip header that fails
-)
-
 // Reads the rotated file into progress: after state's line when state is not nil, and only if that line is there; else
-// the whole file. It decompresses gzip and skips another compressed format. An error of the file's content ends its
-// read. Each skip warns. The lines after a state of no line read count from 1.
+// the whole file. It reports whether it read it. An error of the file's content ends its read, with a warning. The
+// lines after a state of no line read count from 1.
 func (r *Reader) readRotatedFile(ctx context.Context, rotated rotatedFile, state *kvstore.LogState, limit time.Time,
 	progress *scan,
-) (rotatedRead, error) {
-	file, name := rotated.file, rotated.name
+) (bool, error) {
+	lines, zipped, err := r.rotatedText(rotated)
+	if err != nil {
+		r.notRead(rotated.name, err)
 
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return skipped, r.skipRotated(name, contentError{err})
-	}
-
-	lines := bufio.NewReader(contentReader{file})
-	head, _ := lines.Peek(magicLen) // an error comes back on the next read
-
-	zipped := bytes.HasPrefix(head, gzipMagic)
-
-	switch {
-	case zipped:
-		unzipped, err := gzip.NewReader(lines)
-		if err != nil {
-			return skipped, r.skipRotated(name, contentError{err})
-		}
-
-		lines = bufio.NewReader(contentReader{unzipped})
-	case otherCompression(head):
-		r.log.Warn("a rotated file is compressed in a format a read cannot take", "path", r.path, "file", name)
-
-		return skipped, nil
+		return false, nil
 	}
 
 	var offset, lineNum int64
 
 	if state != nil { // a file that fails before the line sought does not hold it: a whole read may take its lines
-		var err error
-
 		if zipped {
 			_, err = io.CopyN(io.Discard, lines, state.Offset)
-		} else if _, err = file.Seek(state.Offset, io.SeekStart); err == nil {
-			lines.Reset(contentReader{file})
+		} else if _, err = rotated.file.Seek(state.Offset, io.SeekStart); err == nil {
+			lines.Reset(contentReader{rotated.file})
 		}
 
 		if err != nil {
-			return missed, nil
+			return false, nil
 		}
 
 		logLine, size, more, err := next(lines, state.Offset)
 		if err != nil || !more || logLine.sum != state.Sum {
-			return missed, nil
+			return false, nil
 		}
 
 		offset, lineNum = state.Offset+size, state.Line
 	}
 
-	return taken, r.skipRotated(name, r.readLines(ctx, nil, name, lines, offset, lineNum, limit, progress))
+	return true, r.skipRotated(rotated.name, r.readLines(ctx, nil, rotated.name, lines, offset, lineNum, limit,
+		progress))
 }
 
 // Returns err, or warns of it and returns nil when it is an error of the content of the rotated file name.
@@ -364,4 +448,9 @@ func (r *Reader) skipRotated(name string, err error) error {
 	r.log.Warn("a rotated file is unreadable from here on", "path", r.path, "file", name, "error", content.error)
 
 	return nil
+}
+
+// Warns that the rotated file name is not read, and why.
+func (r *Reader) notRead(name string, why error) {
+	r.log.Warn("a rotated file is not read", "path", r.path, "file", name, "why", why)
 }

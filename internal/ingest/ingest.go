@@ -57,7 +57,7 @@ type Options struct {
 	Methods     []string         // the methods whose lines count; a line with another is dropped
 	NoUserAgent bool             // the log carries no User-Agent, even where a line seems to hold an empty one
 	Now         func() time.Time // the clock of the 24 hours a line may be ahead; nil is time.Now
-	Rotated     []string         // globs of the log's rotated files from its directory; nil is logrotate's and Caddy's
+	Rotated     []string         // globs of the log's rotated files from its directory; with none, a read looks in none
 }
 
 // DefaultOptions returns the rules kirika reads with unless told otherwise.
@@ -139,12 +139,7 @@ func New(db *kvstore.DB, path string, parse logparse.Parser, options Options) (*
 		reader.methods[method] = true
 	}
 
-	rotated := options.Rotated
-	if rotated == nil {
-		rotated = defaultRotated(filepath.Base(absolute))
-	}
-
-	for _, pattern := range rotated {
+	for _, pattern := range options.Rotated {
 		if !filepath.IsAbs(pattern) {
 			pattern = filepath.Join(escapeGlob(filepath.Dir(absolute)), pattern)
 		}
@@ -208,22 +203,30 @@ func (o Options) check(parse logparse.Parser) error {
 }
 
 // Read counts the lines written to the log since the last flush. It flushes in chunks of lines and at its end, each
-// flush in one transaction with the state of its last line. It goes on after the last line flushed when that line is
-// still at its offset, and else reads the log from its start: the path holds a new one. When the path names another
-// file than the one the reader keeps open, as after a rotation by rename, it first reads what the old file gained, then
-// the new one from its start, and keeps the new one; one with no whole line yet gets the state of no line read. When
-// the reader keeps no file, as a new one, and the path's file does not hold the state's line, it first reads the rest
-// of the rotated file that does, then each newer one, oldest first, as Options.Rotated finds them. A state of no line
-// read may name the last line of the log before. It warns if no rotated file holds a line of the log read last. On
-// Unix, when the path names no file and the one kept open has no name left, it reads what that one gained and releases
-// it. A last line with no newline yet waits for the next read. A read that finds no line writes nothing, unless it
-// changes the path's state: a move to a new log and the release of a deleted one record the state of no line read. A
-// first read, one of a path with no state yet, writes nothing unless it finds a readable line, counted or dropped, and
-// fails with ErrUnreadable if it finds an unreadable one instead. If it finds only lines of neither kind, it warns once
-// per reader and keeps its place in memory: the reader's next read goes on after them, and a new reader starts the log
-// over. Any other read skips unreadable lines. Once ctx ends, a read fails with ctx's error before its next line. A
-// failed read keeps what it flushed and the file of its last flush, else the old one; its Result counts the lines it
-// flushed.
+// flush in one transaction with the state of its last line.
+//
+// It goes on after the last line flushed when that line is still at its offset, and else reads the log from its start:
+// the path holds a new one. A last line with no newline yet waits for the next read.
+//
+// When the path names another file than the one the reader keeps open, as after a rotation by rename, it first reads
+// what the old file gained, then the new one from its start, and keeps the new one; one with no whole line yet gets the
+// state of no line read. On Unix, when the path names no file and the one kept open has no name left, it reads what
+// that one gained and releases it.
+//
+// When the reader keeps no file, as a new one, and the path's file does not hold the state's line, it first reads the
+// rest of the rotated file that does, among those Options.Rotated finds with a dated line at their start, then each
+// newer one, oldest first by its first dated line; when none does, it reads those that start after the last dated line
+// read. A state of no line read may name the last line of the log before. It warns if no rotated file holds a line of
+// the log read last.
+//
+// A read that finds no line writes nothing, unless it changes the path's state: a move to a new log and the release of
+// a deleted one record the state of no line read. A first read, one of a path with no state yet, writes nothing unless
+// it finds a readable line, counted or dropped, and fails with ErrUnreadable if it finds an unreadable one instead. If
+// it finds only lines of neither kind, it warns once per reader and keeps its place in memory: the reader's next read
+// goes on after them, and a new reader starts the log over. Any other read skips unreadable lines.
+//
+// Once ctx ends, a read fails with ctx's error before its next line. A failed read keeps what it flushed and the file
+// of its last flush, else the old one; its Result counts the lines it flushed.
 func (r *Reader) Read(ctx context.Context) (Result, error) {
 	var progress scan
 
@@ -237,7 +240,7 @@ func (r *Reader) Read(ctx context.Context) (Result, error) {
 		place, placed = *r.place, true
 	}
 
-	progress.stated = stored
+	progress.stated, progress.dated = stored, place.Unix
 
 	file, err := r.open()
 
@@ -337,6 +340,7 @@ func (r *Reader) open() (*os.File, error) {
 // What a read found, across the files it read.
 type scan struct {
 	batch    *kvstore.Batch
+	dated    int64            // the Unix seconds of the last dated line read, or of the state's; 0 when none
 	file     *os.File         // last's file, nil for a rotated file's
 	flushed  Result           // result at the last flush
 	last     kvstore.LogState // the last line read, or none in a log moved to
@@ -394,13 +398,13 @@ func (r *Reader) readAll(ctx context.Context, file *os.File, place kvstore.LogSt
 		return err
 	}
 
-	if r.file == nil && progress.stated && lineNum == 0 && place.Offset >= 0 {
+	if r.file == nil && progress.stated && lineNum == 0 && (place.Offset >= 0 || place.Unix != 0) {
 		found, err := r.readRotated(ctx, file, place, limit, progress)
 		if err != nil {
 			return err
 		}
 
-		before := noLineBefore
+		before := kvstore.LogState{Offset: -1, Unix: place.Unix} // no line to look for, but the state's time
 		if found {
 			before = lastOr(progress.last, place)
 		}
@@ -411,15 +415,13 @@ func (r *Reader) readAll(ctx context.Context, file *os.File, place kvstore.LogSt
 	return r.readLines(ctx, file, "", lines, offset, lineNum, limit, progress)
 }
 
-// The state of no line read with no line before it to look for.
-var noLineBefore = kvstore.LogState{Offset: -1}
-
 // Starts progress on file, a log with no line read yet, which the next read takes from its start until a line of it is
-// flushed; nil is the log to come after a deleted one. Its state of no line read keeps the offset and checksum of
+// flushed; nil is the log to come after a deleted one. Its state of no line read keeps the offset, checksum and time of
 // before, the last line read of the log before, so that a new reader can find that line among the rotated files once
-// the log after is rotated in its turn.
+// the log after is rotated in its turn, or else the files written after it.
 func moveTo(file *os.File, before kvstore.LogState, progress *scan) {
-	progress.file, progress.last, progress.moved = file, kvstore.LogState{Offset: before.Offset, Sum: before.Sum}, true
+	progress.file, progress.moved = file, true
+	progress.last = kvstore.LogState{Offset: before.Offset, Sum: before.Sum, Unix: before.Unix}
 }
 
 // Returns last when it names a line read, else state.
@@ -464,10 +466,16 @@ func (r *Reader) readLines(ctx context.Context, file *os.File, rotated string, l
 
 		offset += size
 		lineNum++
-		progress.file, progress.last = file, kvstore.LogState{Line: lineNum, Offset: logLine.start, Sum: logLine.sum}
-		progress.pending++
 
 		event, judged, why := judge(logLine, r.parse, r.methods, r.host, limit, r.db.Location())
+		if judged == counted || judged == dropped && !badTime(event.Time, limit, r.db.Location()) {
+			progress.dated = event.Time.Unix()
+		}
+
+		progress.file, progress.last = file, kvstore.LogState{
+			Line: lineNum, Offset: logLine.start, Sum: logLine.sum, Unix: progress.dated,
+		}
+		progress.pending++
 		progress.result.add(judged)
 
 		switch {
@@ -614,6 +622,13 @@ func (res *Result) add(f fate) {
 	}
 }
 
+// Reports whether t is after limit or out of the years 1000 to 9999 in zone.
+func badTime(t, limit time.Time, zone *time.Location) bool {
+	year := t.In(zone).Year()
+
+	return year < 1000 || year > 9999 || t.After(limit)
+}
+
 // Decides the fate of a line and returns its event, with host when its log names none. why is the parser's error for a
 // malformed line. A line whose method counts is unreadable when dated after limit or out of the years 1000 to 9999 in
 // zone.
@@ -640,7 +655,7 @@ func judge(logLine line, parse logparse.Parser, methods map[string]bool, host st
 		return event, dropped, nil
 	}
 
-	if year := event.Time.In(zone).Year(); year < 1000 || year > 9999 || event.Time.After(limit) {
+	if badTime(event.Time, limit, zone) {
 		return event, badDate, nil
 	}
 
