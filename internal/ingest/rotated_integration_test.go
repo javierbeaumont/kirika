@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,30 @@ func debugReader(t *testing.T, db *kvstore.DB, path string, logged *bytes.Buffer
 	options.Rotated = rotatedGlobs
 
 	return newReader(t, db, path, logparse.ParseNCSA, options)
+}
+
+// Returns a reader as reader does, but with globs as Options.Rotated.
+func globReader(t *testing.T, db *kvstore.DB, path string, globs ...string) *Reader {
+	t.Helper()
+
+	options := DefaultOptions()
+	options.DefaultHost = "h"
+	options.Now = func() time.Time { return base }
+	options.Rotated = globs
+
+	return newReader(t, db, path, logparse.ParseNCSA, options)
+}
+
+// Reads a new log of one line at path into db with a reader that stops, then adds a line and rotates the log to the
+// file rotated, modified an hour after the lines' time.
+func rotateOnce(t *testing.T, db *kvstore.DB, path, rotated string) {
+	t.Helper()
+
+	writeLog(t, path, gets(0, 1))
+	readOnce(t, db, path)
+	appendLog(t, path, gets(1, 1))
+	rename(t, path, rotated)
+	touch(t, rotated, 1)
 }
 
 // Reads the log at path into db with a first reader, which then stops.
@@ -138,12 +163,11 @@ func TestRestartWritesNothing(t *testing.T) {
 	}
 }
 
-// A new reader whose log was rotated while none ran takes the rest of the rotated file first, then the new log; its
-// reports of a rotated file's lines name that file and give the line's number in it, and those of the new log's name no
-// file.
-func TestRestartAfterRotation(t *testing.T) {
-	db := openStore(t)
-	path := filepath.Join(t.TempDir(), "access.log")
+// Writes at path a log rotated while no reader ran: a first reader read its first line into db, then the log gained two
+// lines and one of a method not counted and was rotated to path.1; the new log holds a line and one of that method.
+func rotateWithDropped(t *testing.T, db *kvstore.DB, path string) {
+	t.Helper()
+
 	trace := ncsa("192.0.2.1", "TRACE", "/", base) + "\n"
 
 	writeLog(t, path, gets(0, 1))
@@ -151,12 +175,30 @@ func TestRestartAfterRotation(t *testing.T) {
 	appendLog(t, path, gets(1, 2)+trace)
 	rename(t, path, path+".1")
 	writeLog(t, path, gets(3, 1)+trace)
+}
+
+// A new reader whose log was rotated while none ran takes the rest of the rotated file and the new log.
+func TestRestartAfterRotation(t *testing.T) {
+	db := openStore(t)
+	path := filepath.Join(t.TempDir(), "access.log")
+	rotateWithDropped(t, db, path)
+
+	if got := read(t, reader(t, db, path)); got != (Result{Counted: 3, Dropped: 2}) || hits(t, db) != 4 {
+		t.Errorf("Read = %+v, %d hits; want 3 counted, 2 dropped, 4 hits", got, hits(t, db))
+	}
+}
+
+// A new reader whose log was rotated while none ran tells the rotated file's dropped lines first, then the new log's:
+// its reports of a rotated file's lines name that file and give the line's number in it, and those of the new log's
+// name no file.
+func TestRestartAfterRotationReports(t *testing.T) {
+	db := openStore(t)
+	path := filepath.Join(t.TempDir(), "access.log")
+	rotateWithDropped(t, db, path)
 
 	var logged bytes.Buffer
 
-	if got := read(t, debugReader(t, db, path, &logged)); got != (Result{Counted: 3, Dropped: 2}) || hits(t, db) != 4 {
-		t.Errorf("Read = %+v, %d hits; want 3 counted, 2 dropped, 4 hits", got, hits(t, db))
-	}
+	read(t, debugReader(t, db, path, &logged))
 
 	var reports []string
 
@@ -166,11 +208,16 @@ func TestRestartAfterRotation(t *testing.T) {
 		}
 	}
 
-	if len(reports) != 2 || !strings.Contains(reports[0], "line=4 ") ||
-		!strings.Contains(reports[0], "file="+path+".1") || !strings.Contains(reports[1], "line=2 ") ||
-		strings.Contains(reports[1], "file=") {
-		t.Errorf("reports of the dropped lines: %q; want line 4 of %s.1, then line 2 of no rotated file", reports,
-			path)
+	if len(reports) != 2 {
+		t.Fatalf("%d reports of a dropped line, want 2:\n%s", len(reports), logged.String())
+	}
+
+	if !strings.Contains(reports[0], "line=4 ") || !strings.Contains(reports[0], "file="+path+".1") {
+		t.Errorf("the first report of a dropped line is %q, want line 4 of %s.1", reports[0], path)
+	}
+
+	if !strings.Contains(reports[1], "line=2 ") || strings.Contains(reports[1], "file=") {
+		t.Errorf("the second report of a dropped line is %q, want line 2 of the new log", reports[1])
 	}
 }
 
@@ -402,21 +449,76 @@ func TestCopyTruncateKept(t *testing.T) {
 	}
 }
 
-// A rotated file compressed in another format than gzip, or a gzip one whose header fails, is not read, with a warning
-// when modified after the last line read; one cut short is read up to there, with a warning.
-func TestRotatedUnreadable(t *testing.T) {
+// A rotated file in another compression than gzip, or a gzip one whose header fails, is not read; when modified after
+// the last line read, one warning says why.
+func TestRotatedNotRead(t *testing.T) {
+	for _, tc := range []struct{ name, suffix, text, why string }{
+		{"bzip2", ".1.bz2", "BZh91AY&SY" + gets(2, 1), "compressed in a format a read cannot take"},
+		{"gzip header", ".1.gz", "\x1f\x8bnot gzip\n", "gzip: invalid header"},
+		{"xz", ".1.xz", "\xfd7zXZ\x00" + gets(2, 1), "compressed in a format a read cannot take"},
+		{"zstd", ".1.zst", "\x28\xb5\x2f\xfd" + gets(2, 1), "compressed in a format a read cannot take"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openStore(t)
+			path := filepath.Join(t.TempDir(), "access.log")
+			rotateOnce(t, db, path, path+".2")
+			writeLog(t, path+tc.suffix, tc.text)
+			writeLog(t, path, gets(3, 1))
+			touch(t, path+tc.suffix, 2)
+
+			var logged bytes.Buffer
+
+			if got := read(t, debugReader(t, db, path, &logged)); got != (Result{Counted: 2}) || hits(t, db) != 3 {
+				t.Errorf("Read = %+v, %d hits; want 2 counted, 3 hits", got, hits(t, db))
+			}
+
+			warning := fmt.Sprintf(`msg="a rotated file is not read" path=%s file=%s why=%q`, path, path+tc.suffix,
+				tc.why)
+
+			warnings, all := strings.Count(logged.String(), warning), strings.Count(logged.String(), "level=WARN")
+			if warnings != 1 || all != 1 {
+				t.Errorf("%d warnings say %q, of %d; want 1 of 1:\n%s", warnings, warning, all, logged.String())
+			}
+		})
+	}
+}
+
+// A read warns of each rotated file it leaves out that was modified after the last line read.
+func TestRotatedLeftOutEach(t *testing.T) {
+	db := openStore(t)
+	path := filepath.Join(t.TempDir(), "access.log")
+	rotateOnce(t, db, path, path+".3")
+	writeLog(t, path+".2.xz", "\xfd7zXZ\x00"+gets(2, 1))
+	writeLog(t, path+".1.gz", "\x1f\x8bnot gzip\n")
+	writeLog(t, path, gets(3, 1))
+	touch(t, path+".2.xz", 2)
+	touch(t, path+".1.gz", 3)
+
+	var logged bytes.Buffer
+
+	if got := read(t, debugReader(t, db, path, &logged)); got != (Result{Counted: 2}) || hits(t, db) != 3 {
+		t.Errorf("Read = %+v, %d hits; want 2 counted, 3 hits", got, hits(t, db))
+	}
+
+	if warnings := strings.Count(logged.String(), "level=WARN"); warnings != 2 {
+		t.Errorf("%d warnings, want 2:\n%s", warnings, logged.String())
+	}
+
+	for _, suffix := range []string{".2.xz", ".1.gz"} {
+		warning := `msg="a rotated file is not read" path=` + path + " file=" + path + suffix + " "
+		if warnings := strings.Count(logged.String(), warning); warnings != 1 {
+			t.Errorf("%d warnings say %q, want 1:\n%s", warnings, warning, logged.String())
+		}
+	}
+}
+
+// A gzip rotated file cut short is read up to the cut, with one warning.
+func TestRotatedCut(t *testing.T) {
 	db := openStore(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "access.log")
-	writeLog(t, path, gets(0, 1))
-	readOnce(t, db, path)
-	appendLog(t, path, gets(1, 1))
-	rename(t, path, path+".6")
-	writeLog(t, path+".5.bz2", "BZh91AY&SY"+gets(2, 1))
-	writeLog(t, path+".4.xz", "\xfd7zXZ\x00"+gets(2, 1))
-	writeLog(t, path+".3.zst", "\x28\xb5\x2f\xfd"+gets(2, 1))
-	writeLog(t, path+".2.gz", "\x1f\x8bnot gzip\n")
-	writeGzip(t, filepath.Join(dir, "whole.gz"), gets(3, 2))
+	rotateOnce(t, db, path, path+".2")
+	writeGzip(t, filepath.Join(dir, "whole.gz"), gets(2, 2))
 
 	whole, err := os.ReadFile(filepath.Join(dir, "whole.gz"))
 	if err != nil {
@@ -424,11 +526,8 @@ func TestRotatedUnreadable(t *testing.T) {
 	}
 
 	writeLog(t, path+".1.gz", string(whole[:len(whole)-8])) // with no trailer
-	writeLog(t, path, gets(5, 1))
-
-	for hours, suffix := range []string{".6", ".5.bz2", ".4.xz", ".3.zst", ".2.gz", ".1.gz"} {
-		touch(t, path+suffix, hours)
-	}
+	writeLog(t, path, gets(4, 1))
+	touch(t, path+".1.gz", 2)
 
 	var logged bytes.Buffer
 
@@ -436,14 +535,10 @@ func TestRotatedUnreadable(t *testing.T) {
 		t.Errorf("Read = %+v, %d hits; want 4 counted, 5 hits", got, hits(t, db))
 	}
 
-	for warning, want := range map[string]int{
-		"a rotated file is not read":                4,
-		"compressed in a format a read cannot take": 3,
-		"unreadable from here on":                   1,
-	} {
-		if got := strings.Count(logged.String(), warning); got != want {
-			t.Errorf("%d warnings say %q, want %d:\n%s", got, warning, want, logged.String())
-		}
+	if warnings, all := strings.Count(logged.String(), "unreadable from here on"),
+		strings.Count(logged.String(), "level=WARN"); warnings != 1 || all != 1 {
+		t.Errorf("%d warnings of a file unreadable from here on, of %d; want 1 of 1:\n%s", warnings, all,
+			logged.String())
 	}
 }
 
@@ -594,8 +689,7 @@ func TestRotatedAnyName(t *testing.T) {
 	}
 }
 
-// A rotated file with no dated line at its start is left out, with a warning, and closed, even when it holds the last
-// line read.
+// A rotated file with no dated line at its start is left out, with a warning, even when it holds the last line read.
 func TestRotatedUndated(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
@@ -617,10 +711,6 @@ func TestRotatedUndated(t *testing.T) {
 
 	if warnings := strings.Count(logged.String(), "no dated line at its start"); warnings != 1 {
 		t.Errorf("%d warnings of a file with no dated line, want 1:\n%s", warnings, logged.String())
-	}
-
-	if count := opened(t, path+".1"); count != 0 {
-		t.Errorf("%s is open %d times after the read, want 0", path+".1", count)
 	}
 }
 
@@ -773,40 +863,57 @@ func TestRotatedOrder(t *testing.T) {
 	}
 }
 
-// The globs of Options.Rotated find the rotated files, a relative one from the log's directory even when its name holds
-// pattern characters; a file two of them match is read once, and the log one of them matches is no rotated file.
-func TestRotatedOption(t *testing.T) {
+// Returns a store and the path of a log that rotateOnce has rotated to rotated, a name in its directory.
+func rotatedIn(t *testing.T, rotated string) (*kvstore.DB, string) {
+	t.Helper()
+
+	db := openStore(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "access.log")
+	rotateOnce(t, db, path, filepath.Join(dir, rotated))
+
+	return db, path
+}
+
+// Reads with logReader into db and checks that the read counted counted lines and the store holds one hit more, of the
+// line read before.
+func wantRead(t *testing.T, logReader *Reader, db *kvstore.DB, counted int) {
+	t.Helper()
+
+	if got := read(t, logReader); got != (Result{Counted: counted}) || hits(t, db) != int64(counted+1) {
+		t.Errorf("Read = %+v, %d hits; want %d counted, %d hits", got, hits(t, db), counted, counted+1)
+	}
+}
+
+// A relative glob of Options.Rotated is taken from the log's directory, even one whose name holds pattern characters.
+func TestRotatedOptionRelative(t *testing.T) {
 	db := openStore(t)
 	dir := filepath.Join(t.TempDir(), "[logs]")
 
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "old"), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 
 	path := filepath.Join(dir, "access.log")
-	writeLog(t, path, gets(0, 1))
-	readOnce(t, db, path)
-	appendLog(t, path, gets(1, 1))
+	rotateOnce(t, db, path, filepath.Join(dir, "old", "access.log.1"))
+	writeLog(t, path, gets(2, 1))
+	wantRead(t, globReader(t, db, path, "old/access.log.*"), db, 2)
+}
 
-	if err := os.Mkdir(filepath.Join(dir, "old"), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	rename(t, path, filepath.Join(dir, "old", "access.log.2"))
-	writeLog(t, filepath.Join(dir, "old", "access.log.1"), gets(2, 1))
+// A file two globs of Options.Rotated match is read once.
+func TestRotatedOptionTwice(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+	writeLog(t, path+".1", gets(2, 1))
+	touch(t, path+".1", 2)
 	writeLog(t, path, gets(3, 1))
-	touch(t, filepath.Join(dir, "old", "access.log.2"), 1)
-	touch(t, filepath.Join(dir, "old", "access.log.1"), 2)
+	wantRead(t, globReader(t, db, path, "access.log.*", "access.log.[0-9]"), db, 3)
+}
 
-	options := DefaultOptions()
-	options.DefaultHost = "h"
-	options.Now = func() time.Time { return base }
-	options.Rotated = []string{"old/access.log.*", "old/access.log.[0-9]", "access.log*"}
-
-	if got := read(t, newReader(t, db, path, logparse.ParseNCSA, options)); got != (Result{Counted: 3}) ||
-		hits(t, db) != 4 {
-		t.Errorf("Read = %+v, %d hits; want 3 counted, 4 hits", got, hits(t, db))
-	}
+// The log a glob of Options.Rotated matches is no rotated file of itself.
+func TestRotatedOptionLog(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.1")
+	writeLog(t, path, gets(2, 1))
+	wantRead(t, globReader(t, db, path, "access.log*"), db, 2)
 }
 
 // A rotated file shorter than the last line read's offset does not hold it.
@@ -1221,48 +1328,106 @@ func TestReadNewerUnreadable(t *testing.T) {
 	_ = file.Close() // read only: a failed close loses nothing
 }
 
-// A rotated file under two names, or beside its gzip copy, is read once and closed after, and a directory or a dangling
-// link with a rotated file's name not at all. A rotated file whose first line starts as a bzip2 one is read.
-func TestRotatedOnce(t *testing.T) {
-	db := openStore(t)
-	path := filepath.Join(t.TempDir(), "access.log")
-	writeLog(t, path, gets(0, 1))
-	readOnce(t, db, path)
-	appendLog(t, path, gets(1, 1))
-	rename(t, path, path+".10")
-	writeLog(t, path+".9", gets(2, 1))
-	writeGzip(t, path+".9.gz", gets(2, 1))
-
-	if err := os.Link(path+".9", path+".9-link"); err != nil {
-		t.Fatalf("link: %v", err)
-	}
-
-	if err := os.Mkdir(path+".5", 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	if err := os.Symlink(path+".gone", path+".7"); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	writeLog(t, path+".1", ncsa("BZhang-pc.lan", "GET", "/", base)+"\n")
-	writeLog(t, path, gets(4, 1))
-
-	for hours, suffix := range []string{".10", ".9", ".9.gz", ".1"} {
-		touch(t, path+suffix, hours)
-	}
+// Reads the log at path into db as wantRead does, at debug level, and checks that the read warned of nothing.
+func wantQuietRead(t *testing.T, db *kvstore.DB, path string, counted int) {
+	t.Helper()
 
 	var logged bytes.Buffer
 
-	if got := read(t, debugReader(t, db, path, &logged)); got != (Result{Counted: 4}) || hits(t, db) != 5 {
-		t.Errorf("Read = %+v, %d hits; want 4 counted, 5 hits", got, hits(t, db))
-	}
+	wantRead(t, debugReader(t, db, path, &logged), db, counted)
 
 	if strings.Contains(logged.String(), "level=WARN") {
 		t.Errorf("warned:\n%s", logged.String())
 	}
+}
 
-	for _, suffix := range []string{".10", ".9", ".9.gz", ".9-link", ".5", ".1"} {
+// A rotated file under two names is read once, with no warning.
+func TestRotatedTwoNames(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+	writeLog(t, path+".1", gets(2, 1))
+
+	if err := os.Link(path+".1", path+".1-link"); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+
+	touch(t, path+".1", 2)
+	writeLog(t, path, gets(3, 1))
+	wantQuietRead(t, db, path, 3)
+}
+
+// A rotated file beside its gzip copy is read once, with no warning.
+func TestRotatedGzipCopy(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+	writeLog(t, path+".1", gets(2, 1))
+	writeGzip(t, path+".1.gz", gets(2, 1))
+	touch(t, path+".1", 2)
+	touch(t, path+".1.gz", 2)
+	writeLog(t, path, gets(3, 1))
+	wantQuietRead(t, db, path, 3)
+}
+
+// A directory with a rotated file's name is no rotated file, and a read does not warn of it.
+func TestRotatedDirectory(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+
+	if err := os.Mkdir(path+".1", 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	writeLog(t, path, gets(2, 1))
+	wantQuietRead(t, db, path, 2)
+}
+
+// A dangling link with a rotated file's name is no rotated file, and a read does not warn of it.
+func TestRotatedDanglingLink(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+
+	if err := os.Symlink(path+".gone", path+".1"); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	writeLog(t, path, gets(2, 1))
+	wantQuietRead(t, db, path, 2)
+}
+
+// A rotated file whose first line starts as a bzip2 file is read as text, with no warning.
+func TestRotatedTextLikeBzip2(t *testing.T) {
+	db, path := rotatedIn(t, "access.log.2")
+	writeLog(t, path+".1", ncsa("BZhang-pc.lan", "GET", "/", base)+"\n")
+	touch(t, path+".1", 2)
+	writeLog(t, path, gets(2, 1))
+	wantQuietRead(t, db, path, 3)
+}
+
+// A read leaves no rotated file open: not one it read, one under a second name, a gzip copy beside its source or one it
+// leaves out; nor a directory with a rotated file's name.
+func TestRotatedClosed(t *testing.T) {
+	db := openStore(t)
+	path := filepath.Join(t.TempDir(), "access.log")
+	rotateOnce(t, db, path, path+".3")
+	writeLog(t, path+".2", gets(2, 1))
+	writeGzip(t, path+".2.gz", gets(2, 1))
+
+	if err := os.Link(path+".2", path+".2-link"); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+
+	if err := os.Mkdir(path+".1", 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	writeLog(t, path+".0.xz", "\xfd7zXZ\x00"+gets(3, 1))
+	writeLog(t, path, gets(4, 1))
+	touch(t, path+".2", 2)
+	touch(t, path+".2.gz", 2)
+
+	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a collection would close a file left open
+
+	if got := read(t, reader(t, db, path)); got != (Result{Counted: 3}) || hits(t, db) != 4 {
+		t.Errorf("Read = %+v, %d hits; want 3 counted, 4 hits", got, hits(t, db))
+	}
+
+	for _, suffix := range []string{".3", ".2", ".2.gz", ".2-link", ".1", ".0.xz"} {
 		if count := opened(t, path+suffix); count != 0 {
 			t.Errorf("%s is open %d times after the read, want 0", path+suffix, count)
 		}

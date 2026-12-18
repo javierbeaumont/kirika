@@ -360,13 +360,14 @@ func TestLongLastLine(t *testing.T) {
 	}
 }
 
-// Each line not counted adds to its own counter and is told once at debug level with its number, offset and reason,
-// never with its client address; a counted one is not told. A line dated 24 hours ahead of the read counts, and one a
-// second later does not.
-func TestReasons(t *testing.T) {
+// Reads a log with a counted line, one of each fate not counted but notAccess, a line dated 24 hours ahead of the read,
+// one a second later and one before the year 1000. Returns its lines, what the read counted and its debug reports.
+func readReasons(t *testing.T) (lines []string, got Result, logged string) {
+	t.Helper()
+
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
-	lines := []string{
+	lines = []string{
 		ncsa("192.0.2.1", "GET", "/", base),
 		"",
 		"\x00" + ncsa("192.0.2.1", "GET", "/", base),
@@ -379,19 +380,32 @@ func TestReasons(t *testing.T) {
 	}
 	writeLog(t, path, strings.Join(lines, "\n")+"\n")
 
-	var logged bytes.Buffer
+	var reports bytes.Buffer
 
 	options := DefaultOptions()
-	options.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	options.Log = slog.New(slog.NewTextHandler(&reports, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	options.Now = func() time.Time { return base }
 
-	logReader := newReader(t, db, path, logparse.ParseNCSA, options)
+	got = read(t, newReader(t, db, path, logparse.ParseNCSA, options))
+
+	return lines, got, reports.String()
+}
+
+// Each line of a read adds to the counter of its fate. A line dated 24 hours ahead of the read counts, and one a second
+// later does not.
+func TestReasonsCounted(t *testing.T) {
+	_, got, _ := readReasons(t)
 
 	want := Result{Counted: 2, Blank: 1, Dropped: 1, Malformed: 1, Binary: 1, TooLong: 1, BadDate: 2}
-	if got := read(t, logReader); got != want {
+	if got != want {
 		t.Errorf("Read = %+v, want %+v", got, want)
 	}
+}
 
+// Each line not counted is told once at debug level with its number, offset and reason; a counted one, even dated 24
+// hours ahead of the read, is not told.
+func TestReasonsTold(t *testing.T) {
+	lines, _, logged := readReasons(t)
 	offset := 0
 
 	for i, text := range lines {
@@ -400,7 +414,7 @@ func TestReasons(t *testing.T) {
 			want = 0
 		}
 
-		if told := strings.Count(logged.String(), fmt.Sprintf("line=%d offset=%d ", i+1, offset)); told != want {
+		if told := strings.Count(logged, fmt.Sprintf("line=%d offset=%d ", i+1, offset)); told != want {
 			t.Errorf("%d reports of line %d at offset %d, want %d", told, i+1, offset, want)
 		}
 
@@ -411,13 +425,16 @@ func TestReasons(t *testing.T) {
 		"blank", "binary", "longer than 1 MiB", "malformed", "method not counted",
 		"dated more than 24 hours ahead or out of years 1000-9999", "method=TRACE", "error=",
 	} {
-		if !strings.Contains(logged.String(), reason) {
+		if !strings.Contains(logged, reason) {
 			t.Errorf("no report says %q", reason)
 		}
 	}
+}
 
-	if strings.Contains(logged.String(), "192.0.2.1") {
-		t.Error("a report holds a client address")
+// No report of a line not counted holds its client address.
+func TestReasonsNoClient(t *testing.T) {
+	if _, _, logged := readReasons(t); strings.Contains(logged, "192.0.2.1") {
+		t.Errorf("a report holds a client address:\n%s", logged)
 	}
 }
 

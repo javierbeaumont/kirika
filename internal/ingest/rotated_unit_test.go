@@ -81,6 +81,8 @@ func TestNewerFirst(t *testing.T) {
 	}{
 		{rotated(dottedName, 1, 2), rotated(nextDay, 2, 1), 1},
 		{rotated("access.log.2.gz", 1, 2), rotated("access.log.1", 2, 1), 1},
+		{rotated("access.log.10", 1, 2), rotated("access.log.9", 2, 1), 1},
+		{rotated("access.log.11", 1, 1), rotated("access.log.10", 2, 1), 1},
 		{rotated("paco", 2, 1), rotated("pedro", 1, 2), -1},
 		{rotated("access.log.1", 1, 2), rotated("access.log.2.gz", 1, 1), -1},
 		{rotated(datedName, 1, 1), rotated("access.log-"+base.AddDate(0, 0, 1).Format("20060102"), 1, 1), 1},

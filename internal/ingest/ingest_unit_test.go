@@ -110,7 +110,7 @@ func TestNextEnd(t *testing.T) {
 }
 
 // The methods counted by default are HTTP's but TRACE and CONNECT, PATCH and WebDAV's, in upper case; each call returns
-// them anew, and DefaultOptions holds them with the store's default counting rules.
+// them anew.
 func TestDefaultMethods(t *testing.T) {
 	got := DefaultMethods()
 	want := []string{
@@ -127,10 +127,14 @@ func TestDefaultMethods(t *testing.T) {
 	if DefaultMethods()[0] != "COPY" {
 		t.Error("DefaultMethods shares its slice between calls")
 	}
+}
 
-	if o := DefaultOptions(); !reflect.DeepEqual(o.Methods, want) || !reflect.DeepEqual(o.Count,
+// The default options hold the default methods and the store's default counting rules.
+func TestDefaultOptions(t *testing.T) {
+	options := DefaultOptions()
+	if !reflect.DeepEqual(options.Methods, DefaultMethods()) || !reflect.DeepEqual(options.Count,
 		kvstore.DefaultOptions()) {
-		t.Errorf("DefaultOptions = %+v, want the default methods and counting rules", o)
+		t.Errorf("DefaultOptions = %+v, want the default methods and counting rules", options)
 	}
 }
 
@@ -210,9 +214,9 @@ func TestJudgeYears(t *testing.T) {
 	}
 }
 
-// Each fate adds to its own counter, and an unreadable one to Unreadable too.
+// Each fate adds to its own counter.
 func TestResultAdd(t *testing.T) {
-	for f, want := range map[fate]Result{
+	for judged, want := range map[fate]Result{
 		counted:   {Counted: 1},
 		blank:     {Blank: 1},
 		notAccess: {NotAccess: 1},
@@ -223,12 +227,49 @@ func TestResultAdd(t *testing.T) {
 		badDate:   {BadDate: 1},
 	} {
 		var got Result
-		if got.add(f); got != want {
-			t.Errorf("add(%v) = %+v, want %+v", f, got, want)
+		if got.add(judged); got != want {
+			t.Errorf("add(%v) = %+v, want %+v", judged, got, want)
 		}
+	}
+}
 
-		if n, want := got.Unreadable(), map[bool]int{true: 1}[f.unreadable()]; n != want {
-			t.Errorf("add(%v): Unreadable = %d, want %d", f, n, want)
+// A result's unreadable lines are its malformed, binary, too long and badly dated ones, and no other.
+func TestResultUnreadable(t *testing.T) {
+	for _, tc := range []struct {
+		result Result
+		want   int
+	}{
+		{Result{Counted: 1}, 0},
+		{Result{ClosedYearPages: 1}, 0},
+		{Result{Blank: 1}, 0},
+		{Result{NotAccess: 1}, 0},
+		{Result{Dropped: 1}, 0},
+		{Result{Malformed: 1}, 1},
+		{Result{Binary: 1}, 1},
+		{Result{TooLong: 1}, 1},
+		{Result{BadDate: 1}, 1},
+		{Result{Malformed: 1, Binary: 2, TooLong: 4, BadDate: 8}, 15},
+	} {
+		if got := tc.result.Unreadable(); got != tc.want {
+			t.Errorf("%+v: Unreadable = %d, want %d", tc.result, got, tc.want)
+		}
+	}
+}
+
+// The unreadable fates are malformed, binary, too long and badly dated.
+func TestFateUnreadable(t *testing.T) {
+	for judged, want := range map[fate]bool{
+		counted:   false,
+		blank:     false,
+		notAccess: false,
+		dropped:   false,
+		malformed: true,
+		binary:    true,
+		tooLong:   true,
+		badDate:   true,
+	} {
+		if got := judged.unreadable(); got != want {
+			t.Errorf("a line %v: unreadable %v, want %v", judged, got, want)
 		}
 	}
 }
@@ -349,11 +390,15 @@ func TestTell(t *testing.T) {
 		{blank, "", nil, `msg="line skipped" path=/logs/access.log line=7 offset=70 reason=blank`},
 		{blank, "access.log.1", nil, `msg="line skipped" path=/logs/access.log line=7 offset=70 reason=blank ` +
 			"file=access.log.1"},
+		{notAccess, "", nil, `msg="line skipped" path=/logs/access.log line=7 offset=70 reason="not an access"`},
 		{dropped, "", nil, `msg="line dropped" path=/logs/access.log line=7 offset=70 reason="method not counted" ` +
 			"method=TRACE"},
 		{malformed, "", errBad, `msg="line unreadable" path=/logs/access.log line=7 offset=70 reason=malformed ` +
 			"error=bad"},
 		{binary, "", nil, `msg="line unreadable" path=/logs/access.log line=7 offset=70 reason=binary`},
+		{tooLong, "", nil, `msg="line unreadable" path=/logs/access.log line=7 offset=70 reason="longer than 1 MiB"`},
+		{badDate, "", nil, `msg="line unreadable" path=/logs/access.log line=7 offset=70 ` +
+			`reason="dated more than 24 hours ahead or out of years 1000-9999"`},
 	} {
 		logged.Reset()
 		loud.tell(ctx, tc.rotated, line{start: 70}, 7, tc.judged, "TRACE", tc.why)
