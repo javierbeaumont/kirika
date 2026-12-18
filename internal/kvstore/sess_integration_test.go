@@ -30,6 +30,7 @@ import (
 
 	"github.com/javierbeaumont/kirika/internal/logparse"
 	bolt "go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 )
 
 // Returns a correct request of host from client to path at t.
@@ -476,6 +477,32 @@ func TestUnreadableSession(t *testing.T) {
 		if got := sessionCount(t, db); got != 1 {
 			t.Errorf("%s: %d sessions, want 1", name, got)
 		}
+	}
+}
+
+// A flush that cannot delete an unreadable session fails and writes no counter of the batch. A bucket among the
+// sessions, which only a corrupt store holds, reads as an unreadable session and refuses the delete.
+func TestFlushSessionFails(t *testing.T) {
+	db := openStore(t)
+
+	err := db.file.Update(func(tx *bolt.Tx) error {
+		_, err := tx.Bucket(bktSess).CreateBucket([]byte("not a session"))
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+
+	batch := db.NewBatch(DefaultOptions())
+	batch.Apply(req("h", "192.0.2.1", "/", base))
+
+	if _, err := db.Flush(batch); !errors.Is(err, berrors.ErrIncompatibleValue) {
+		t.Fatalf("Flush: err = %v, want ErrIncompatibleValue", err)
+	}
+
+	if got := totals(t, db, "h", "2000", Filter{}); got != (Counts{}) {
+		t.Errorf("Totals after the failed flush = %+v, want none", got)
 	}
 }
 

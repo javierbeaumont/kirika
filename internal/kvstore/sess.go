@@ -216,8 +216,21 @@ func sessions(bucket *bolt.Bucket, salt []byte, batch *Batch, tallies map[string
 		return err
 	}
 
-	// In key order, each new key goes after those the batch put in its node, so bbolt shifts only the node's stored
-	// keys: in any other, it shifts the batch's too, at a cost that grows with the square of the sessions.
+	return storeTouched(bucket, touched, newest, batch, tallies)
+}
+
+// The puts and deletes of the sessions' bucket, which a test can fake.
+type sessionWriter interface {
+	Put(key, value []byte) error
+	Delete(key []byte) error
+}
+
+// Ends the visits of the touched sessions as endVisits does and stores them in key order: each new key then goes after
+// those the batch put in its node, so bbolt shifts only the node's stored keys; in any other order, it shifts the
+// batch's too, at a cost that grows with the square of the sessions.
+func storeTouched(bucket sessionWriter, touched map[string]*session, newest newestPages, batch *Batch,
+	tallies map[string]tally,
+) error {
 	for _, id := range slices.Sorted(maps.Keys(touched)) {
 		clientSession := touched[id]
 		endVisits(clientSession, newest, batch, tallies)
@@ -339,7 +352,7 @@ func endVisitsOf(bucket *bolt.Bucket, touched map[string]*session, newest newest
 }
 
 // Writes a session under its ID, or deletes it when it has no visit.
-func storeSession(bucket *bolt.Bucket, id []byte, clientSession session) error {
+func storeSession(bucket sessionWriter, id []byte, clientSession session) error {
 	if len(clientSession.visits) == 0 {
 		return bucket.Delete(id)
 	}

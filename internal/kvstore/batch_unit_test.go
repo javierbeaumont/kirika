@@ -37,8 +37,9 @@ import (
 	"github.com/javierbeaumont/kirika/internal/uaclass"
 )
 
-// A bucket in memory that records its puts in order and fails the put of failKey.
+// A bucket in memory that records its puts and deletes in order and fails the put of failKey.
 type fakeBucket struct {
+	deletes []string
 	failKey string
 	puts    []string
 	stored  map[string][]byte
@@ -62,6 +63,14 @@ func (bucket *fakeBucket) Put(key, value []byte) error {
 
 	bucket.puts = append(bucket.puts, string(key))
 	bucket.stored[string(key)] = value
+
+	return nil
+}
+
+// Deletes key and records the delete.
+func (bucket *fakeBucket) Delete(key []byte) error {
+	bucket.deletes = append(bucket.deletes, string(key))
+	delete(bucket.stored, string(key))
 
 	return nil
 }

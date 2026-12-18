@@ -25,6 +25,8 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -311,6 +313,59 @@ func TestEndVisits(t *testing.T) {
 		if !reflect.DeepEqual(tallies, want) {
 			t.Errorf("%s: exits = %+v, want %+v", tc.name, tallies, want)
 		}
+	}
+}
+
+// The touched sessions are stored in key order: a session that keeps an open visit is put, one whose visits all end is
+// deleted. A failed put stops the stores after it.
+func TestStoreTouched(t *testing.T) {
+	batch := batchIn(time.UTC, DefaultOptions())
+	start := base.Unix()
+	newest := newestPages{all: start, byHost: map[string]int64{"h": start}}
+
+	var open, ended []string
+
+	touch := func() map[string]*session {
+		touched := map[string]*session{}
+		open, ended = nil, nil
+
+		for i := range 64 {
+			id, last := fmt.Sprintf("s%02d", i), start
+			if i%4 == 0 {
+				last -= int64(batch.timeout/time.Second) + 1
+			}
+
+			if last == start {
+				open = append(open, id)
+			} else {
+				ended = append(ended, id)
+			}
+
+			touched[id] = &session{class: correctHuman, host: "h", visits: []visit{{"/p", last}}}
+		}
+
+		return touched
+	}
+
+	bucket := &fakeBucket{stored: map[string][]byte{}}
+	if err := storeTouched(bucket, touch(), newest, batch, map[string]tally{}); err != nil {
+		t.Fatalf("storeTouched: %v", err)
+	}
+
+	if !slices.Equal(bucket.puts, open) || !slices.Equal(bucket.deletes, ended) {
+		t.Errorf("puts = %q, deletes = %q; want those of the sessions with and without an open visit, in key order",
+			bucket.puts, bucket.deletes)
+	}
+
+	failing := &fakeBucket{failKey: "s10", stored: map[string][]byte{}}
+	err := storeTouched(failing, touch(), newest, batch, map[string]tally{})
+
+	if !errors.Is(err, errFakePut) {
+		t.Errorf("storeTouched = %v, want errFakePut", err)
+	}
+
+	if !slices.Equal(failing.puts, open[:7]) || !slices.Equal(failing.deletes, ended[:3]) {
+		t.Errorf("puts = %q, deletes = %q after the failed put; want those before s10", failing.puts, failing.deletes)
 	}
 }
 

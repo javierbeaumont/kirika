@@ -33,6 +33,7 @@ import (
 
 	"github.com/javierbeaumont/kirika/internal/logparse"
 	bolt "go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 )
 
 // Returns the unique visitors of a host over a period under filter, failing the test on error.
@@ -455,5 +456,43 @@ func TestFlushReplacesUnreadableSketch(t *testing.T) {
 		if got := unique(t, db, "h", "2000-01", Filter{}); !near(got, 300) {
 			t.Errorf("%s: Unique after a flush = %d, want about 300", name, got)
 		}
+	}
+}
+
+// A flush whose sketch cannot be written fails and writes nothing of the batch: no counter, session or key of its year.
+// A bucket under the sketch's key, which only a corrupt store holds, refuses the put.
+func TestFlushUniqueFails(t *testing.T) {
+	db := openStore(t)
+	key := uniqKey("h", base.Format("200601"), correctHuman)
+
+	err := db.file.Update(func(tx *bolt.Tx) error {
+		_, err := tx.Bucket(bktUniq).CreateBucket(key)
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+
+	batch := db.NewBatch(DefaultOptions())
+	batch.Apply(from(ip(0), page("h", "/", 200, 1, base)))
+
+	if _, err := db.Flush(batch); !errors.Is(err, berrors.ErrIncompatibleValue) {
+		t.Fatalf("Flush: err = %v, want ErrIncompatibleValue", err)
+	}
+
+	if got := totals(t, db, "h", "2000", Filter{}); got != (Counts{}) {
+		t.Errorf("Totals after the failed flush = %+v, want none", got)
+	}
+
+	err = db.file.View(func(tx *bolt.Tx) error {
+		if sessions, keys := tx.Bucket(bktSess).Stats().KeyN, tx.Bucket(bktKeys).Stats().KeyN; sessions+keys != 0 {
+			t.Errorf("the failed flush left %d sessions and %d keys of a year, want none", sessions, keys)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("view: %v", err)
 	}
 }
