@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,16 +169,16 @@ func noAccessWarning(path string) string {
 	return `level=WARN msg="no access line yet, so a new reader starts the log over" path=` + path + "\n"
 }
 
-// Reads r, failing the test on error.
-func read(t *testing.T, r *Reader) Result {
+// Reads logReader, failing the test on error.
+func read(t *testing.T, logReader *Reader) Result {
 	t.Helper()
 
-	res, err := r.Read(t.Context())
+	result, _, err := logReader.Read(t.Context())
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 
-	return res
+	return result
 }
 
 // A read tells how many of its counted lines are pages with a client of a year the store had closed before their flush:
@@ -217,9 +218,52 @@ func TestChunksClosedYearPages(t *testing.T) {
 	logReader.chunk = 2
 
 	// The checks before the four lines.
-	got, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
+	got, _, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
 	if got != (Result{Counted: 4, ClosedYearPages: 2}) || !errors.Is(err, context.Canceled) {
 		t.Errorf("stopped Read = %+v, %v; want 4 counted, 2 pages of a closed year, context.Canceled", got, err)
+	}
+}
+
+// A read returns the days that each of its flushes changed, a stopped one those of the chunks it flushed, and a read
+// that changes no day, with a flush or not, returns none.
+func TestChunksChanged(t *testing.T) {
+	db := openStore(t)
+	path := filepath.Join(t.TempDir(), "access.log")
+
+	// Requests for files, which open no visit to end later.
+	var text string
+	for i, days := range []int{0, 0, 1, 1, 2} {
+		text += ncsa(fmt.Sprintf("192.0.2.%d", i), "GET", "/logo.png", base.AddDate(0, 0, days)) + "\n"
+	}
+
+	writeLog(t, path, text)
+
+	options := DefaultOptions()
+	options.DefaultHost = "h"
+	options.Now = func() time.Time { return base.AddDate(0, 0, 2) }
+	logReader := newReader(t, db, path, logparse.ParseNCSA, options)
+	logReader.chunk = 2
+
+	day := func(days int) string { return base.AddDate(0, 0, days).Format("2006-01-02") }
+
+	// The checks before the three lines: the third is read, not flushed.
+	_, got, err := logReader.Read(&countdown{Context: t.Context(), n: 3})
+	if want := (kvstore.Changes{"h": {day(0): true}}); !reflect.DeepEqual(got, want) ||
+		!errors.Is(err, context.Canceled) {
+		t.Errorf("stopped Read changed %v, %v; want %v, context.Canceled", got, err, want)
+	}
+
+	for _, want := range []kvstore.Changes{{"h": {day(1): true, day(2): true}}, nil} {
+		if _, got, err := logReader.Read(t.Context()); !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("Read changed %v, %v; want %v, nil", got, err, want)
+		}
+	}
+
+	// A dropped line, whose flush writes only the log's state.
+	appendLog(t, path, ncsa("192.0.2.5", "TRACE", "/", base)+"\n")
+
+	if got, changed, err := logReader.Read(t.Context()); got != (Result{Dropped: 1}) || changed != nil || err != nil {
+		t.Errorf("Read of a dropped line = %+v, %v, %v; want 1 dropped, nil, nil", got, changed, err)
 	}
 }
 
@@ -282,7 +326,7 @@ func TestReadNewLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
 	logReader := reader(t, db, path)
 
-	if _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Read of a missing log: %v, want os.ErrNotExist", err)
 	}
 
@@ -512,7 +556,7 @@ func TestFirstRead(t *testing.T) {
 
 		var logged bytes.Buffer
 
-		_, err := loggedReader(t, db, path, logparse.ParseNCSA, &logged).Read(t.Context())
+		_, _, err := loggedReader(t, db, path, logparse.ParseNCSA, &logged).Read(t.Context())
 		if got := fmt.Sprint(err); tc.err == "" && err != nil || tc.err != "" && (got != tc.err ||
 			!errors.Is(err, ErrUnreadable)) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.err)
@@ -551,7 +595,7 @@ func TestFirstReadAgain(t *testing.T) {
 	appendLog(t, path, "garbage\n")
 
 	for range 2 {
-		got, err := logReader.Read(t.Context())
+		got, _, err := logReader.Read(t.Context())
 		if got != (Result{}) || !errors.Is(err, ErrUnreadable) || !strings.Contains(fmt.Sprint(err),
 			"line 3 is malformed") {
 			t.Errorf("Read of an unreadable line = %+v, %v; want nothing and ErrUnreadable for line 3", got, err)
@@ -590,7 +634,7 @@ func TestFirstReadPlace(t *testing.T) {
 	appendLog(t, path, "\n\n")
 
 	// The check before the first new line.
-	if got, err := logReader.Read(&countdown{Context: t.Context(), n: 1}); got != (Result{}) || !errors.Is(err,
+	if got, _, err := logReader.Read(&countdown{Context: t.Context(), n: 1}); got != (Result{}) || !errors.Is(err,
 		context.Canceled) {
 		t.Errorf("stopped Read = %+v, %v; want nothing, context.Canceled", got, err)
 	}
@@ -746,7 +790,7 @@ func TestReadStopped(t *testing.T) {
 	logReader := reader(t, db, path)
 
 	for _, checks := range []int{0, 2} {
-		result, err := logReader.Read(&countdown{Context: t.Context(), n: checks})
+		result, _, err := logReader.Read(&countdown{Context: t.Context(), n: checks})
 		if result != (Result{}) || !errors.Is(err, context.Canceled) {
 			t.Errorf("Read stopped after %d checks = %+v, %v; want nothing, context.Canceled", checks, result, err)
 		}
@@ -771,7 +815,7 @@ func TestChunks(t *testing.T) {
 	logReader.chunk = 2
 
 	// The checks before the first three lines.
-	result, err := logReader.Read(&countdown{Context: t.Context(), n: 3})
+	result, _, err := logReader.Read(&countdown{Context: t.Context(), n: 3})
 	if result != (Result{Counted: 2}) || !errors.Is(err, context.Canceled) || hits(t, db) != 2 {
 		t.Errorf("stopped Read = %+v, %v, %d hits; want 2 counted, context.Canceled, 2 hits", result, err, hits(t, db))
 	}
@@ -790,7 +834,7 @@ func TestChunksUnreadable(t *testing.T) {
 	logReader := reader(t, db, path)
 	logReader.chunk = 2
 
-	if _, err := logReader.Read(t.Context()); !errors.Is(err, ErrUnreadable) {
+	if _, _, err := logReader.Read(t.Context()); !errors.Is(err, ErrUnreadable) {
 		t.Errorf("first Read = %v, want ErrUnreadable", err)
 	}
 
@@ -803,7 +847,7 @@ func TestChunksUnreadable(t *testing.T) {
 	appendLog(t, path, "garbage\ngarbage\ngarbage\n")
 
 	// The checks before the first two lines.
-	result, err := logReader.Read(&countdown{Context: t.Context(), n: 2})
+	result, _, err := logReader.Read(&countdown{Context: t.Context(), n: 2})
 	if result != (Result{Malformed: 2}) || !errors.Is(err, context.Canceled) {
 		t.Errorf("stopped Read = %+v, %v; want 2 malformed, context.Canceled", result, err)
 	}
@@ -822,7 +866,7 @@ func TestChunksLateReadable(t *testing.T) {
 	logReader.chunk = 2
 
 	// The checks before the four lines.
-	result, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
+	result, _, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
 	if result != (Result{Counted: 1, Malformed: 2}) || !errors.Is(err, context.Canceled) || hits(t, db) != 1 {
 		t.Errorf("stopped Read = %+v, %v, %d hits; want 1 counted, 2 malformed, context.Canceled, 1 hit", result, err,
 			hits(t, db))
@@ -842,7 +886,7 @@ func TestChunksRotate(t *testing.T) {
 	writeLog(t, path, gets(2, 3))
 
 	// The checks before the old file's line, its end and the new log's first two lines.
-	result, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
+	result, _, err := logReader.Read(&countdown{Context: t.Context(), n: 4})
 	if result != (Result{Counted: 2}) || !errors.Is(err, context.Canceled) || hits(t, db) != 3 {
 		t.Errorf("stopped Read = %+v, %v, %d hits; want 2 counted, context.Canceled, 3 hits", result, err, hits(t, db))
 	}
@@ -869,7 +913,7 @@ func TestChunksRotateFlushError(t *testing.T) {
 	rename(t, path, path+".1")
 	writeLog(t, path, ncsa("192.0.2.1", "GET", "/", base.AddDate(0, 0, 1))+"\n")
 
-	if _, err := logReader.Read(t.Context()); err == nil {
+	if _, _, err := logReader.Read(t.Context()); err == nil {
 		t.Error("Read onto a corrupt store: no error")
 	}
 
@@ -1017,7 +1061,7 @@ func TestDeletedStopped(t *testing.T) {
 	}
 
 	// The check before the first line it gained.
-	if _, err := logReader.Read(&countdown{Context: t.Context(), n: 1}); !errors.Is(err, context.Canceled) {
+	if _, _, err := logReader.Read(&countdown{Context: t.Context(), n: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped Read: %v, want context.Canceled", err)
 	}
 
@@ -1032,7 +1076,7 @@ func TestReadFailedCloses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, "garbage\n")
 
-	if _, err := reader(t, db, path).Read(t.Context()); !errors.Is(err, ErrUnreadable) {
+	if _, _, err := reader(t, db, path).Read(t.Context()); !errors.Is(err, ErrUnreadable) {
 		t.Fatalf("Read: %v, want ErrUnreadable", err)
 	}
 
@@ -1109,14 +1153,14 @@ func TestRotateFailed(t *testing.T) {
 	appendLog(t, path, gets(1, 1))
 	rename(t, path, path+".1")
 
-	if _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Read with no log at the path: %v, want os.ErrNotExist", err)
 	}
 
 	writeLog(t, path, gets(2, 1))
 
 	// The checks before the old file's line, its end and the new log's line.
-	result, err := logReader.Read(&countdown{Context: t.Context(), n: 3})
+	result, _, err := logReader.Read(&countdown{Context: t.Context(), n: 3})
 	if result != (Result{}) || !errors.Is(err, context.Canceled) {
 		t.Errorf("Read stopped in the new log = %+v, %v; want nothing, context.Canceled", result, err)
 	}
@@ -1152,7 +1196,7 @@ func TestDeleted(t *testing.T) {
 		t.Errorf("the deleted log is open %d times after the read, want 0", count)
 	}
 
-	if _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("next Read: %v, want os.ErrNotExist", err)
 	}
 
@@ -1206,7 +1250,7 @@ func TestDeletedPathFails(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	if result, err := logReader.Read(t.Context()); result != (Result{}) || !errors.Is(err, syscall.ELOOP) {
+	if result, _, err := logReader.Read(t.Context()); result != (Result{}) || !errors.Is(err, syscall.ELOOP) {
 		t.Errorf("Read with a path that links to itself = %+v, %v; want nothing, syscall.ELOOP", result, err)
 	}
 
@@ -1328,7 +1372,7 @@ func TestReadBadState(t *testing.T) {
 			t.Fatalf("reopen: %v", err)
 		}
 
-		if _, err := reader(t, db, path).Read(t.Context()); err == nil {
+		if _, _, err := reader(t, db, path).Read(t.Context()); err == nil {
 			t.Errorf("Read with a state %s: no error", name)
 		}
 
@@ -1371,7 +1415,7 @@ func TestFlushError(t *testing.T) {
 		logReader := debugReader(t, db, path, &logged)
 		logReader.chunk = tc.chunk
 
-		if result, err := logReader.Read(t.Context()); result != (Result{}) || err == nil {
+		if result, _, err := logReader.Read(t.Context()); result != (Result{}) || err == nil {
 			t.Errorf("chunks of %d: Read onto a corrupt store = %+v, %v; want nothing and an error", tc.chunk, result,
 				err)
 		}
@@ -1399,7 +1443,7 @@ func TestReadDirectory(t *testing.T) {
 			t.Fatalf("mkdir: %v", err)
 		}
 
-		if _, err := reader(t, db, dir).Read(t.Context()); err == nil {
+		if _, _, err := reader(t, db, dir).Read(t.Context()); err == nil {
 			t.Errorf("Read of the directory %s: no error", dir)
 		}
 	}

@@ -225,14 +225,15 @@ func (o Options) check(parse logparse.Parser) error {
 // it finds only lines of neither kind, it warns once per reader and keeps its place in memory: the reader's next read
 // goes on after them, and a new reader starts the log over. Any other read skips unreadable lines.
 //
-// Once ctx ends, a read fails with ctx's error before its next line. A failed read keeps what it flushed and the file
-// of its last flush, else the old one; its Result counts the lines it flushed.
-func (r *Reader) Read(ctx context.Context) (Result, error) {
+// It returns the days its flushes changed, nil when none did. Once ctx ends, a read fails with ctx's error before its
+// next line. A failed read keeps what it flushed and the file of its last flush, else the old one; its Result counts
+// the lines it flushed.
+func (r *Reader) Read(ctx context.Context) (result Result, changed kvstore.Changes, err error) {
 	var progress scan
 
 	place, stored, err := r.db.State(r.path)
 	if err != nil {
-		return progress.result, err
+		return progress.result, nil, err
 	}
 
 	placed := stored
@@ -250,7 +251,7 @@ func (r *Reader) Read(ctx context.Context) (Result, error) {
 	}
 
 	if err != nil {
-		return progress.result, err
+		return progress.result, nil, err
 	}
 
 	err = r.readAll(ctx, file, place, placed, &progress)
@@ -293,7 +294,7 @@ func (r *Reader) Read(ctx context.Context) (Result, error) {
 		r.file = file
 	}
 
-	return progress.result, err
+	return progress.result, progress.changed, err
 }
 
 // Close releases the log the reader keeps open and forgets its place in one with no state yet. A later read opens the
@@ -340,6 +341,7 @@ func (r *Reader) open() (*os.File, error) {
 // What a read found, across the files it read.
 type scan struct {
 	batch    *kvstore.Batch
+	changed  kvstore.Changes  // by the flushes, nil before one changes a day
 	dated    int64            // the Unix seconds of the last dated line read, or of the state's; 0 when none
 	file     *os.File         // last's file, nil for a rotated file's
 	flushed  Result           // result at the last flush
@@ -356,9 +358,15 @@ type scan struct {
 func (r *Reader) flush(progress *scan) error {
 	progress.batch.SetState(r.path, progress.last)
 
-	closedYearPages, _, err := r.db.Flush(progress.batch)
+	closedYearPages, changed, err := r.db.Flush(progress.batch)
 	if err != nil {
 		return err
+	}
+
+	if progress.changed == nil {
+		progress.changed = changed
+	} else {
+		progress.changed.Add(changed)
 	}
 
 	progress.pending = 0

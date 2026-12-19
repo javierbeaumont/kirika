@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/javierbeaumont/kirika/internal/ingest"
+	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
 // DefaultInterval is how often kirika reads a followed log unless told otherwise.
@@ -35,16 +36,16 @@ const DefaultInterval = 2 * time.Second
 
 // Reader reads what a log gained since its last read, as an ingest.Reader does.
 type Reader interface {
-	Read(ctx context.Context) (ingest.Result, error)
+	Read(ctx context.Context) (result ingest.Result, changed kvstore.Changes, err error)
 }
 
-// Run reads reader with ctx now, then every interval until ctx ends. It calls onChange, unless nil, after each read
-// that counted a line, failed or not: a failed read counts the lines it flushed. It logs to log, unless nil: a failed
+// Run reads reader with ctx now, then every interval until ctx ends. It calls onChange, unless nil, with the days of
+// each read that changed one, failed or not: a failed read keeps what it flushed. It logs to log, unless nil: a failed
 // read as an error, once until the error changes or a read succeeds again, which it tells too; the counts of a read
 // with unreadable lines or pages with a client of a closed year as a warning; and, at debug level, those of any other
 // read that took lines. A read that ctx stopped ends Run without a log or a call to onChange. It panics if interval is
 // not positive.
-func Run(ctx context.Context, reader Reader, interval time.Duration, log *slog.Logger, onChange func()) {
+func Run(ctx context.Context, reader Reader, interval time.Duration, log *slog.Logger, onChange func(kvstore.Changes)) {
 	if interval <= 0 {
 		panic(fmt.Sprintf("follow: interval %v is not positive", interval))
 	}
@@ -59,7 +60,7 @@ func Run(ctx context.Context, reader Reader, interval time.Duration, log *slog.L
 	failed := "" // the error of the reads failing now
 
 	for ctx.Err() == nil {
-		result, err := reader.Read(ctx)
+		result, changed, err := reader.Read(ctx)
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return
 		}
@@ -77,8 +78,8 @@ func Run(ctx context.Context, reader Reader, interval time.Duration, log *slog.L
 
 		report(log, result)
 
-		if result.Counted > 0 && onChange != nil {
-			onChange()
+		if len(changed) > 0 && onChange != nil {
+			onChange(changed)
 		}
 
 		select {

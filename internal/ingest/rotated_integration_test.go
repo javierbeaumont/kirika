@@ -853,7 +853,7 @@ func TestRotatedOrder(t *testing.T) {
 
 	// The checks before each of the three rotated files is dated and looked in, the oldest one's end, and the next
 	// one's line and end.
-	if _, err := logReader.Read(&countdown{Context: t.Context(), n: 9}); !errors.Is(err, context.Canceled) ||
+	if _, _, err := logReader.Read(&countdown{Context: t.Context(), n: 9}); !errors.Is(err, context.Canceled) ||
 		hits(t, db) != 2 {
 		t.Errorf("stopped Read: %v, %d hits; want context.Canceled, 2 hits", err, hits(t, db))
 	}
@@ -1266,8 +1266,8 @@ func TestRotatedStoppedDating(t *testing.T) {
 	writeLog(t, path, gets(3, 1))
 
 	// The read stops at the check before the second rotated file is dated.
-	if _, err := reader(t, db, path).Read(&countdown{Context: t.Context(), n: 1}); !errors.Is(err, context.Canceled) ||
-		hits(t, db) != 1 {
+	_, _, err := reader(t, db, path).Read(&countdown{Context: t.Context(), n: 1})
+	if !errors.Is(err, context.Canceled) || hits(t, db) != 1 {
 		t.Errorf("Read: %v, %d hits; want context.Canceled, 1 hit", err, hits(t, db))
 	}
 
@@ -1474,7 +1474,7 @@ func TestRotatedStopped(t *testing.T) {
 	logReader.chunk = 1
 
 	// The checks before the rotated file is dated and looked in, and before its first line a read takes.
-	if _, err := logReader.Read(&countdown{Context: t.Context(), n: 3}); !errors.Is(err, context.Canceled) ||
+	if _, _, err := logReader.Read(&countdown{Context: t.Context(), n: 3}); !errors.Is(err, context.Canceled) ||
 		hits(t, db) != 2 {
 		t.Errorf("stopped Read: %v, %d hits; want context.Canceled, 2 hits", err, hits(t, db))
 	}

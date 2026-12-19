@@ -27,18 +27,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/javierbeaumont/kirika/internal/ingest"
+	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
 // One read of a scripted log.
 type step struct {
-	err    error
-	result ingest.Result
+	changed kvstore.Changes
+	err     error
+	result  ingest.Result
 }
 
 // A reader that gives its steps in turn, noting when it reads each, and ends the run after the last one.
@@ -49,7 +52,7 @@ type script struct {
 	times  []time.Time
 }
 
-func (s *script) Read(context.Context) (ingest.Result, error) {
+func (s *script) Read(context.Context) (result ingest.Result, changed kvstore.Changes, err error) {
 	current := s.steps[s.reads]
 
 	s.times = append(s.times, time.Now())
@@ -59,12 +62,12 @@ func (s *script) Read(context.Context) (ingest.Result, error) {
 		s.cancel()
 	}
 
-	return current.result, current.err
+	return current.result, current.changed, current.err
 }
 
 // Follows steps every interval in a synctest bubble, failing the test unless it reads each, and returns what it logged,
-// from debug level up, and how many times it called onChange.
-func follow(t *testing.T, interval time.Duration, steps ...step) (logged string, changes int) {
+// from debug level up, and the changes it called onChange with.
+func follow(t *testing.T, interval time.Duration, steps ...step) (logged string, changes []kvstore.Changes) {
 	t.Helper()
 
 	var reads int
@@ -77,7 +80,7 @@ func follow(t *testing.T, interval time.Duration, steps ...step) (logged string,
 
 		reader := &script{cancel: cancel, steps: steps}
 		Run(ctx, reader, interval, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			func() { changes++ })
+			func(changed kvstore.Changes) { changes = append(changes, changed) })
 
 		logged, reads = logs.String(), reader.reads
 	})
@@ -96,21 +99,25 @@ func TestDefaultInterval(t *testing.T) {
 	}
 }
 
-// onChange follows each read that counted a line, failed or not, and no other: a failed read keeps the chunks it
+// onChange gets the days of each read that changed one, failed or not, and of no other: a failed read keeps what it
 // flushed.
 func TestRunChanges(t *testing.T) {
+	first := kvstore.Changes{"h": {"2000-01-01": true}}
+	second := kvstore.Changes{"q": {"2000-01-01": true}}
+	third := kvstore.Changes{"z": {"2000-01-01": true}}
 	_, changes := follow(t, DefaultInterval,
-		step{result: ingest.Result{Counted: 1}},
+		step{result: ingest.Result{Counted: 1}, changed: first},
+		step{result: ingest.Result{Counted: 1}, changed: kvstore.Changes{}},
 		step{result: ingest.Result{Blank: 1, Dropped: 1}},
 		step{},
 		step{err: errors.New("gone")},
 		step{err: ingest.ErrUnreadable, result: ingest.Result{Malformed: 50}},
-		step{err: errors.New("disk full"), result: ingest.Result{Counted: 4}},
-		step{result: ingest.Result{Counted: 2}},
+		step{err: errors.New("disk full"), result: ingest.Result{Counted: 4}, changed: second},
+		step{changed: third},
 	)
 
-	if changes != 3 {
-		t.Errorf("onChange called %d times, want 3", changes)
+	if want := []kvstore.Changes{first, second, third}; !reflect.DeepEqual(changes, want) {
+		t.Errorf("onChange got %v, want %v", changes, want)
 	}
 }
 
@@ -147,8 +154,8 @@ func TestRunEnded(t *testing.T) {
 		ctx, cancel = context.WithCancel(t.Context())
 		defer cancel()
 
-		Run(ctx, &script{cancel: cancel, steps: []step{{result: ingest.Result{Counted: 1}}}}, DefaultInterval,
-			slog.New(slog.DiscardHandler), nil)
+		read := step{result: ingest.Result{Counted: 1}, changed: kvstore.Changes{"h": {"2000-01-01": true}}}
+		Run(ctx, &script{cancel: cancel, steps: []step{read}}, DefaultInterval, slog.New(slog.DiscardHandler), nil)
 	})
 }
 
@@ -171,11 +178,11 @@ func TestRunEndsAtOnce(t *testing.T) {
 // A reader whose read lasts until its context ends.
 type stuck struct{ started chan struct{} }
 
-func (s stuck) Read(ctx context.Context) (ingest.Result, error) {
+func (s stuck) Read(ctx context.Context) (result ingest.Result, changed kvstore.Changes, err error) {
 	close(s.started)
 	<-ctx.Done()
 
-	return ingest.Result{Counted: 1}, ctx.Err()
+	return ingest.Result{Counted: 1}, kvstore.Changes{"h": {"2000-01-01": true}}, ctx.Err()
 }
 
 // When the end of the context stops a read under way, the run returns at once, without a log or a call to onChange.
@@ -189,7 +196,7 @@ func TestRunStopped(t *testing.T) {
 		go func() {
 			Run(ctx, reader, DefaultInterval,
 				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-				func() { t.Error("onChange called after a stopped read") })
+				func(kvstore.Changes) { t.Error("onChange called after a stopped read") })
 			close(done)
 		}()
 

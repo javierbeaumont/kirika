@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,7 +35,8 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
-// A follower counts the lines a log gains into the store, and calls onChange after the read that counted them.
+// A follower counts the lines a log gains into the store, and calls onChange with their days after the read that
+// counted them.
 func TestRunLog(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "access.log")
@@ -65,10 +67,11 @@ func TestRunLog(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	changed, done := make(chan struct{}, 8), make(chan struct{})
+	changes, done := make(chan kvstore.Changes, 8), make(chan struct{})
 
 	go func() {
-		Run(ctx, logReader, time.Millisecond, slog.New(slog.DiscardHandler), func() { changed <- struct{}{} })
+		Run(ctx, logReader, time.Millisecond, slog.New(slog.DiscardHandler),
+			func(changed kvstore.Changes) { changes <- changed })
 		close(done)
 	}()
 
@@ -78,7 +81,10 @@ func TestRunLog(t *testing.T) {
 	}
 
 	select {
-	case <-changed:
+	case changed := <-changes:
+		if want := (kvstore.Changes{"h": {"2000-01-01": true}}); !reflect.DeepEqual(changed, want) {
+			t.Errorf("onChange got %v, want %v", changed, want)
+		}
 	case <-time.After(5 * time.Second):
 		t.Error("no change within 5 seconds of a new line")
 	}
