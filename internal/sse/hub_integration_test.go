@@ -63,16 +63,21 @@ func get(t *testing.T, client *http.Client, url string) (response *http.Response
 	return response, reader
 }
 
+// Returns a handler that serves hub's streams of every day of every host.
+func everything(hub *Hub) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hub.Serve(w, r, View{}) })
+}
+
 // Over HTTP, a client of the stream gets an update at once and another after a broadcast.
 func TestStreamOverHTTP(t *testing.T) {
 	hub := NewHub(DefaultOptions())
 
-	server := httptest.NewServer(hub)
+	server := httptest.NewServer(everything(hub))
 	t.Cleanup(server.Close)
 
 	_, reader := get(t, &http.Client{Timeout: 5 * time.Second}, server.URL)
 
-	hub.Broadcast()
+	hub.Broadcast(touched{View{}: true})
 
 	if got, err := reader.ReadString('\n'); got != "data: update\n" || err != nil {
 		t.Errorf("read after a broadcast %q, %v; want an update", got, err)
@@ -83,7 +88,7 @@ func TestStreamOverHTTP(t *testing.T) {
 func start(t *testing.T, hub *Hub, major int) (server *httptest.Server, client *http.Client) {
 	t.Helper()
 
-	server = httptest.NewUnstartedServer(hub)
+	server = httptest.NewUnstartedServer(everything(hub))
 	server.Config.RegisterOnShutdown(hub.Close)
 
 	if major == 2 {

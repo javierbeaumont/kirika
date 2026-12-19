@@ -114,39 +114,47 @@ func next(t *testing.T, writer *stream) string {
 	return ""
 }
 
-// Serves a stream from hub to writer in the background: done closes when it returns, end cancels the request, as the
-// end of the test does.
+// Changes that touch the view of every day of every host.
+var all = touched{View{}: true}
+
+// Serves a stream of every day of every host from hub to writer in the background: done closes when it returns, end
+// cancels the request, as the end of the test does.
 func serve(t *testing.T, hub *Hub, writer http.ResponseWriter) (done chan struct{}, end func()) {
+	return serveView(t, hub, writer, View{})
+}
+
+// Serves a stream of view from hub to writer as serve does.
+func serveView(t *testing.T, hub *Hub, writer http.ResponseWriter, view View) (done chan struct{}, end func()) {
 	ctx, cancel := context.WithCancel(t.Context())
 	request := httptest.NewRequest(http.MethodGet, "/api/stream", nil).WithContext(ctx)
 	done = make(chan struct{})
 
 	go func() {
-		hub.ServeHTTP(writer, request)
+		hub.Serve(writer, request, view)
 		close(done)
 	}()
 
 	return done, cancel
 }
 
-// Fails the test unless h refuses a stream with a 503.
-func refused(t *testing.T, h *Hub, when string) {
+// Fails the test unless hub refuses a stream with a 503.
+func refused(t *testing.T, hub *Hub, when string) {
 	t.Helper()
 
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/stream", nil))
+	recorder := httptest.NewRecorder()
+	hub.Serve(recorder, httptest.NewRequest(http.MethodGet, "/api/stream", nil), View{})
 
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("%s: status %d, want 503", when, w.Code)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Errorf("%s: status %d, want 503", when, recorder.Code)
 	}
 }
 
-// Returns the number of open streams of h.
-func open(h *Hub) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// Returns the number of open streams of hub.
+func open(hub *Hub) int {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
 
-	return len(h.subs)
+	return len(hub.streams)
 }
 
 // Fails the test unless done is closed once every goroutine of the synctest bubble waits.
@@ -190,10 +198,10 @@ func TestNewHubLimits(t *testing.T) {
 // A stream gets one signal for any broadcasts it has not taken yet.
 func TestBroadcast(t *testing.T) {
 	hub := NewHub(DefaultOptions())
-	updates := hub.subscribe()
+	updates := hub.subscribe(View{})
 
-	hub.Broadcast()
-	hub.Broadcast()
+	hub.Broadcast(all)
+	hub.Broadcast(all)
 
 	for _, want := range []bool{true, false} {
 		select {
@@ -209,10 +217,39 @@ func TestBroadcast(t *testing.T) {
 	}
 }
 
+// A broadcast signals only the streams whose view its changes touch, in whatever order it meets them.
+func TestBroadcastView(t *testing.T) {
+	views := []View{{Host: "h", Period: "2000-01"}, {Host: "q", Period: "2000-01"}, {Period: "2000"}}
+
+	for range 50 { // hubs, each meeting its streams in an order of its own
+		hub := NewHub(DefaultOptions())
+
+		signals := make([]chan struct{}, len(views))
+		for i, view := range views {
+			signals[i] = hub.subscribe(view)
+		}
+
+		hub.Broadcast(touched{views[0]: true, views[2]: true})
+
+		for i, view := range views {
+			select {
+			case <-signals[i]:
+				if i == 1 {
+					t.Fatalf("a signal for view %+v, which the changes do not touch", view)
+				}
+			default:
+				if i != 1 {
+					t.Fatalf("no signal for view %+v, which the changes touch", view)
+				}
+			}
+		}
+	}
+}
+
 // A stream taken out of the broadcasts is no longer open.
 func TestUnsubscribe(t *testing.T) {
 	hub := NewHub(DefaultOptions())
-	hub.unsubscribe(hub.subscribe())
+	hub.unsubscribe(hub.subscribe(View{}))
 
 	if count := open(hub); count != 0 {
 		t.Errorf("%d streams open after the last was taken out", count)
@@ -229,7 +266,7 @@ func TestNewHubWriteTimeout(t *testing.T) {
 // A stream sends its headers and an update at once, and another after a broadcast, each under a write deadline that it
 // clears once flushed. It ends when its client leaves, with a deadline for the server's last write. Each deadline is
 // the hub's write timeout away.
-func TestServeHTTP(t *testing.T) {
+func TestServe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(DefaultOptions())
 		hub.writeTimeout = time.Minute
@@ -253,7 +290,7 @@ func TestServeHTTP(t *testing.T) {
 		}
 
 		time.Sleep(time.Second)
-		hub.Broadcast()
+		hub.Broadcast(all)
 
 		if got := next(t, writer); got != "data: update\n\n" {
 			t.Errorf("chunk after a broadcast %q, want an update", got)
@@ -285,15 +322,42 @@ func TestServeHTTP(t *testing.T) {
 	})
 }
 
+// A stream of a view sends an update after a broadcast that touches the view, and nothing after one that does not.
+func TestServeView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(DefaultOptions())
+		view := View{Host: "h", Period: "2000-01"}
+		writer := newStream()
+		done, end := serveView(t, hub, writer, view)
+
+		next(t, writer)
+		hub.Broadcast(touched{{Host: "q", Period: "2000-01"}: true})
+		synctest.Wait()
+
+		if len(writer.chunks) != 0 {
+			t.Errorf("a chunk after a broadcast that does not touch the view: %q", <-writer.chunks)
+		}
+
+		hub.Broadcast(touched{view: true})
+
+		if got := next(t, writer); got != "data: update\n\n" {
+			t.Errorf("chunk after a broadcast that touches the view %q, want an update", got)
+		}
+
+		end()
+		wait(t, done, "after the client left")
+	})
+}
+
 // A stream sends a comment every keepalive interval, and not before.
-func TestServeHTTPKeepalive(t *testing.T) {
+func TestServeKeepalive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(DefaultOptions())
 		writer := newStream()
 		done, end := serve(t, hub, writer)
 
 		next(t, writer)
-		time.Sleep(hub.opts.Keepalive - time.Nanosecond)
+		time.Sleep(hub.options.Keepalive - time.Nanosecond)
 		synctest.Wait()
 
 		if len(writer.chunks) != 0 {
@@ -306,7 +370,7 @@ func TestServeHTTPKeepalive(t *testing.T) {
 			t.Errorf("chunk after a keepalive interval %q, want the keepalive comment", got)
 		}
 
-		time.Sleep(hub.opts.Keepalive)
+		time.Sleep(hub.options.Keepalive)
 
 		if got := next(t, writer); got != ": keepalive\n\n" {
 			t.Errorf("chunk after a second keepalive interval %q, want the keepalive comment", got)
@@ -319,7 +383,7 @@ func TestServeHTTPKeepalive(t *testing.T) {
 
 // A stream ends when setting a deadline, writing, flushing or clearing the deadline fails, on its first update, a later
 // one or a keepalive.
-func TestServeHTTPFails(t *testing.T) {
+func TestServeFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, step := range []string{"deadline", "write", "flush", "clear"} {
 			for _, when := range []string{"start", "update", "keepalive"} {
@@ -339,9 +403,9 @@ func TestServeHTTPFails(t *testing.T) {
 					fail.Store(true)
 
 					if when == "update" {
-						hub.Broadcast()
+						hub.Broadcast(all)
 					} else {
-						time.Sleep(hub.opts.Keepalive)
+						time.Sleep(hub.options.Keepalive)
 					}
 				}
 
@@ -357,7 +421,7 @@ func TestServeHTTPFails(t *testing.T) {
 }
 
 // Past Options.MaxStreams a stream is refused, until another ends.
-func TestServeHTTPFull(t *testing.T) {
+func TestServeFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
 		take := func() (end func()) {
@@ -393,7 +457,7 @@ func TestClose(t *testing.T) {
 		hub.Close()
 		wait(t, done, "after Close")
 
-		hub.Broadcast()
+		hub.Broadcast(all)
 		hub.Close()
 		refused(t, hub, "after Close")
 
@@ -404,12 +468,12 @@ func TestClose(t *testing.T) {
 }
 
 // A method other than GET gets a 405 that allows GET, and takes no stream.
-func TestServeHTTPMethod(t *testing.T) {
+func TestServeMethod(t *testing.T) {
 	hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 1})
 
 	for _, method := range []string{http.MethodHead, http.MethodPost} {
 		recorder := httptest.NewRecorder()
-		hub.ServeHTTP(recorder, httptest.NewRequest(method, "/api/stream", nil))
+		hub.Serve(recorder, httptest.NewRequest(method, "/api/stream", nil), View{})
 
 		if recorder.Code != http.StatusMethodNotAllowed || recorder.Header().Get("Allow") != http.MethodGet {
 			t.Errorf("%s: status %d, Allow %q; want 405, GET", method, recorder.Code, recorder.Header().Get("Allow"))

@@ -17,7 +17,7 @@
 // You should have received a copy of the GNU General Public License
 // along with kirika. If not, see <https://www.gnu.org/licenses/>.
 
-// Package sse tells the open dashboards, through Server-Sent Events, that the data changed.
+// Package sse tells each open dashboard, through Server-Sent Events, that the data it shows changed.
 package sse
 
 import (
@@ -45,35 +45,50 @@ func DefaultOptions() Options {
 	}
 }
 
-// Hub sends an update to every open stream when told the data changed.
+// View is what a stream's dashboard shows. Host is a host, or "" for every host; Period is YYYY, YYYY-MM or YYYY-MM-DD,
+// or "" for every day.
+type View struct {
+	Host, Period string
+}
+
+// Changes tell whether they touch a day of a view's period on its host.
+type Changes interface {
+	Touch(host, period string) bool
+}
+
+// Hub sends an update to each open stream whose view a change touches.
 type Hub struct {
 	mu           sync.Mutex
-	opts         Options
-	subs         map[chan struct{}]struct{} // nil once closed
-	writeTimeout time.Duration              // writeTimeout outside a test
+	options      Options
+	streams      map[chan struct{}]View // the view of each open stream, by its updates; nil once closed
+	writeTimeout time.Duration          // writeTimeout outside a test
 }
 
-// NewHub returns a hub with the limits of o. It panics if one is not positive.
-func NewHub(o Options) *Hub {
+// NewHub returns a hub with the limits of options. It panics if one is not positive.
+func NewHub(options Options) *Hub {
 	switch {
-	case o.Keepalive <= 0:
-		panic(fmt.Sprintf("sse: keepalive %v is not positive", o.Keepalive))
-	case o.MaxStreams <= 0:
-		panic(fmt.Sprintf("sse: max streams %d is not positive", o.MaxStreams))
+	case options.Keepalive <= 0:
+		panic(fmt.Sprintf("sse: keepalive %v is not positive", options.Keepalive))
+	case options.MaxStreams <= 0:
+		panic(fmt.Sprintf("sse: max streams %d is not positive", options.MaxStreams))
 	}
 
-	return &Hub{opts: o, subs: map[chan struct{}]struct{}{}, writeTimeout: writeTimeout}
+	return &Hub{options: options, streams: map[chan struct{}]View{}, writeTimeout: writeTimeout}
 }
 
-// Broadcast tells every open stream that the data changed. It never blocks: a stream still waiting to send the last
-// update sends one for both.
-func (h *Hub) Broadcast() {
+// Broadcast tells each open stream whose view the changes touch that its data changed. It never blocks: a stream still
+// waiting to send the last update sends one for both.
+func (h *Hub) Broadcast(changed Changes) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for ch := range h.subs {
+	for updates, view := range h.streams {
+		if !changed.Touch(view.Host, view.Period) {
+			continue
+		}
+
 		select {
-		case ch <- struct{}{}:
+		case updates <- struct{}{}:
 		default:
 		}
 	}
@@ -85,41 +100,41 @@ func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for ch := range h.subs {
-		close(ch)
+	for updates := range h.streams {
+		close(updates)
 	}
 
-	h.subs = nil
+	h.streams = nil
 }
 
-// Returns a new stream's channel, or nil when the hub is closed or full.
-func (h *Hub) subscribe() chan struct{} {
+// Returns the channel of a new stream of view, or nil when the hub is closed or full.
+func (h *Hub) subscribe(view View) chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if h.subs == nil || len(h.subs) >= h.opts.MaxStreams {
+	if h.streams == nil || len(h.streams) >= h.options.MaxStreams {
 		return nil
 	}
 
-	ch := make(chan struct{}, 1)
-	h.subs[ch] = struct{}{}
+	updates := make(chan struct{}, 1)
+	h.streams[updates] = view
 
-	return ch
+	return updates
 }
 
-// Takes the stream of ch out of the broadcasts.
-func (h *Hub) unsubscribe(ch chan struct{}) {
+// Takes the stream of updates out of the broadcasts.
+func (h *Hub) unsubscribe(updates chan struct{}) {
 	h.mu.Lock()
-	delete(h.subs, ch)
+	delete(h.streams, updates)
 	h.mu.Unlock()
 }
 
-// ServeHTTP sends an update at once, for a client that reconnects, and another after each Broadcast, with a comment
-// every Options.Keepalive. It ends when the client leaves, a write fails or the hub closes. A closed or full hub
-// answers 503, and a method other than GET 405. Each write sets a deadline, flushes and clears it through
-// http.ResponseController, so a wrapper of the server's ResponseWriter needs an Unwrap method: without one, a stream
-// ends at once.
-func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// Serve streams the updates of view to w: one at once, which loads the view, and another after each Broadcast that
+// touches view, with a comment every Options.Keepalive. It ends when the client leaves, a write fails or the hub
+// closes. A closed or full hub answers 503, and a method other than GET 405. Each write sets a deadline, flushes and
+// clears it through http.ResponseController, so a wrapper of the server's ResponseWriter needs an Unwrap method:
+// without one, a stream ends at once.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, view View) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
@@ -127,7 +142,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updates := h.subscribe()
+	updates := h.subscribe(view)
 	if updates == nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 
@@ -162,7 +177,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	const update = "data: update\n\n"
 
-	ticker := time.NewTicker(h.opts.Keepalive)
+	ticker := time.NewTicker(h.options.Keepalive)
 	defer ticker.Stop()
 
 	for alive := send(update); alive; {

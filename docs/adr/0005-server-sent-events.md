@@ -27,7 +27,7 @@ reloads its view through the API. The streams open at once are limited.
 - A stream is a plain HTTP response: a proxy passes it if it does not buffer it.
 - The browser's `EventSource` reconnects after a network error, but gives up for good on an answer other than 200, such
   as a proxy's error while kirika restarts or the refusal past the limit. The dashboard then reconnects by itself.
-- Each notice makes every open dashboard query the store; the limit bounds that load.
+- Each notice makes a dashboard query the store; the limit bounds that load.
 - A stream never ends on its own: shutting the server down has to end the open ones.
 - Over HTTP/1.1 a browser opens at most 6 connections to a server, and each live dashboard holds one; HTTP/2 lifts that
   cap.
