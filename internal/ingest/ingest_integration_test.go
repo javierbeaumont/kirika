@@ -1346,39 +1346,35 @@ func putRaw(t *testing.T, store, bkt, key string, v []byte) {
 	}
 }
 
-// A read fails on a log state it cannot use: unreadable, or with a negative offset.
+// A read fails on a log state of another format.
 func TestReadBadState(t *testing.T) {
-	for name, stored := range map[string][]byte{
-		"unreadable":      []byte("bad"),
-		"negative offset": append([]byte{1, 2, 1}, make([]byte, 8)...), // version 1, line 1, offset -1
-	} {
-		dir := t.TempDir()
-		store, path := filepath.Join(dir, "kirika.db"), filepath.Join(dir, "access.log")
-		writeLog(t, path, gets(0, 1))
+	dir := t.TempDir()
+	store, path := filepath.Join(dir, "kirika.db"), filepath.Join(dir, "access.log")
+	writeLog(t, path, gets(0, 1))
 
-		db, err := kvstore.Open(store, time.Second, "UTC")
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
+	db, err := kvstore.Open(store, time.Second, "UTC")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
 
-		if err := db.Close(); err != nil {
-			t.Fatalf("close: %v", err)
-		}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 
-		putRaw(t, store, "state", path, stored)
+	putRaw(t, store, "state", path, []byte("bad"))
 
-		db, err = kvstore.Open(store, time.Second, "UTC")
-		if err != nil {
-			t.Fatalf("reopen: %v", err)
-		}
+	db, err = kvstore.Open(store, time.Second, "UTC")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
 
-		if _, _, err := reader(t, db, path).Read(t.Context()); err == nil {
-			t.Errorf("Read with a state %s: no error", name)
-		}
+	_, _, err = reader(t, db, path).Read(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "corrupt or unknown log state") {
+		t.Errorf("Read = %v, want a corrupt or unknown log state", err)
+	}
 
-		if err := db.Close(); err != nil {
-			t.Fatalf("close: %v", err)
-		}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 

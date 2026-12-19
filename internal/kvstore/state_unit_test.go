@@ -36,8 +36,9 @@ var encodedStates = []struct {
 	encoded []byte
 }{
 	{LogState{}, []byte{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-	{LogState{Line: -1, Offset: -1, Sum: [8]byte{1}, Unix: -1}, []byte{1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Offset: -1, Sum: [8]byte{1}, Unix: -1}, []byte{1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
 	{LogState{Line: 7, Offset: 300, Unix: 2}, []byte{1, 14, 0xd8, 0x04, 4, 0, 0, 0, 0, 0, 0, 0, 0}},
+	{LogState{Line: 7, Offset: 300, Unix: -2}, []byte{1, 14, 0xd8, 0x04, 3, 0, 0, 0, 0, 0, 0, 0, 0}},
 	{
 		LogState{
 			Line: math.MaxInt64, Offset: math.MaxInt64, Sum: [8]byte{0xff, 0, 0, 0, 0, 0, 0, 0xff}, Unix: math.MaxInt64,
@@ -58,8 +59,8 @@ func TestEncodeState(t *testing.T) {
 	}
 }
 
-// A written log state is read with its checksum and with its line, its offset and its time, negative or up to
-// math.MaxInt64.
+// A written log state is read with its checksum and with its line, its offset and its time up to math.MaxInt64, with a
+// negative time, and with a negative offset when no line was read.
 func TestDecodeState(t *testing.T) {
 	for _, tc := range encodedStates {
 		if got, ok := decodeState(tc.encoded); !ok || got != tc.state {
@@ -69,21 +70,23 @@ func TestDecodeState(t *testing.T) {
 }
 
 // A value of another format, with a line cut or too long, with an offset or a time cut or missing, or with a checksum
-// of another size reads as no log state.
+// of another size reads as no log state, and so does a state with a negative line or with a line and a negative offset.
 func TestDecodeStateRefuses(t *testing.T) {
 	good := []byte{stateVersion, 14, 0xd8, 0x04, 4, 1, 2, 3, 4, 5, 6, 7, 8} // line 7, offset 300, time 2 and a checksum
 
 	for name, encoded := range map[string][]byte{
-		"empty":          {},
-		"version 0":      append([]byte{0}, good[1:]...),
-		"cut line":       append([]byte{stateVersion}, bytes.Repeat([]byte{0x80}, 8)...),
-		"line overflow":  append([]byte{stateVersion}, bytes.Repeat([]byte{0xff}, 11)...),
-		"cut offset":     append([]byte{stateVersion, 14}, bytes.Repeat([]byte{0x80}, 8)...),
-		"no offset":      {stateVersion, 14, 1, 2, 3, 4, 5, 6, 7, 8},
-		"cut time":       append([]byte{stateVersion, 14, 0xd8, 0x04}, bytes.Repeat([]byte{0x80}, 8)...),
-		"no time":        {stateVersion, 14, 0xd8, 0x04, 1, 2, 3, 4, 5, 6, 7, 8},
-		"short checksum": good[:len(good)-1],
-		"trailing byte":  append(bytes.Clone(good), 0),
+		"empty":                        {},
+		"version 0":                    append([]byte{0}, good[1:]...),
+		"cut line":                     append([]byte{stateVersion}, bytes.Repeat([]byte{0x80}, 8)...),
+		"line overflow":                append([]byte{stateVersion}, bytes.Repeat([]byte{0xff}, 11)...),
+		"cut offset":                   append([]byte{stateVersion, 14}, bytes.Repeat([]byte{0x80}, 8)...),
+		"no offset":                    {stateVersion, 14, 1, 2, 3, 4, 5, 6, 7, 8},
+		"cut time":                     append([]byte{stateVersion, 14, 0xd8, 0x04}, bytes.Repeat([]byte{0x80}, 8)...),
+		"no time":                      {stateVersion, 14, 0xd8, 0x04, 1, 2, 3, 4, 5, 6, 7, 8},
+		"short checksum":               good[:len(good)-1],
+		"trailing byte":                append(bytes.Clone(good), 0),
+		"negative line":                append([]byte{stateVersion, 1, 0, 0}, good[5:]...),
+		"negative offset after a line": append([]byte{stateVersion, 14, 1, 4}, good[5:]...),
 	} {
 		if _, ok := decodeState(encoded); ok {
 			t.Errorf("%s %x: decoded", name, encoded)
@@ -116,5 +119,21 @@ func TestWriteState(t *testing.T) {
 	failing := &fakeBucket{failKey: "/log10", stored: map[string][]byte{}}
 	if err := writeState(failing, state); !errors.Is(err, errFakePut) || len(failing.puts) != 10 {
 		t.Errorf("writeState = %v after %d puts, want errFakePut after 10", err, len(failing.puts))
+	}
+}
+
+// A state a read cannot use fails writeState and is not put.
+func TestWriteStateRefuses(t *testing.T) {
+	for name, state := range map[string]LogState{
+		"negative line":                {Line: -1},
+		"negative offset after a line": {Line: 1, Offset: -1},
+	} {
+		bucket := &fakeBucket{stored: map[string][]byte{}}
+
+		err := writeState(bucket, map[string]LogState{"/a.log": state})
+		if !errors.Is(err, errUnusableState) || len(bucket.puts) != 0 {
+			t.Errorf("writeState of a state with a %s = %v after %d puts, want errUnusableState after 0", name, err,
+				len(bucket.puts))
+		}
 	}
 }

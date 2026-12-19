@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -406,5 +407,23 @@ func TestTell(t *testing.T) {
 		if got, want := logged.String(), "level=DEBUG "+tc.want+"\n"; !strings.HasSuffix(got, want) {
 			t.Errorf("the report of a line %v in %q = %q, want it to end in %q", tc.judged, tc.rotated, got, want)
 		}
+	}
+}
+
+// resume fails on a log it cannot seek to the line its state names, such as a pipe.
+func TestResumeSeekFails(t *testing.T) {
+	pipe, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := errors.Join(pipe.Close(), writer.Close()); err != nil {
+			t.Errorf("close the pipe: %v", err)
+		}
+	})
+
+	if _, _, _, err := resume(pipe, kvstore.LogState{Line: 1}, true); err == nil {
+		t.Error("resume on a pipe: no error")
 	}
 }
