@@ -53,11 +53,11 @@ func withVisits(c Counts, v int64) Counts {
 }
 
 // Bandwidth is capped at math.MaxInt64 across flushes.
-func TestBandwidthCappedAcrossFlushes(t *testing.T) {
+func TestFlushBandwidthCapped(t *testing.T) {
 	db := openStore(t)
-	ev := page("h", "/", 200, math.MaxInt64, base)
-	flush(t, db, ev)
-	flush(t, db, ev)
+	event := page("h", "/", 200, math.MaxInt64, base)
+	flush(t, db, event)
+	flush(t, db, event)
 
 	got := totals(t, db, "h", "2000", Filter{})
 	if got.HitBandwidth != math.MaxInt64 || got.PageBandwidth != math.MaxInt64 {
@@ -186,7 +186,7 @@ func TestFlushAfterRepair(t *testing.T) {
 
 // What a flush stores and a read gives follows a daylight saving change: in Madrid, two hits in the hour the clock
 // repeats on the last Sunday of October, and none in the hour it skips on the last Sunday of March.
-func TestDaylightSavingStored(t *testing.T) {
+func TestFlushDaylightSaving(t *testing.T) {
 	db := openStoreIn(t, "Europe/Madrid")
 
 	back, forward := base.AddDate(0, 9, 28), base.AddDate(0, 2, 25)

@@ -107,7 +107,7 @@ func TestDimKey(t *testing.T) {
 // A batch counts each hit in its local hour, which a daylight saving change repeats or skips. In Madrid, the clock goes
 // back from 03:00 to 02:00 on the last Sunday of October, and forward from 02:00 to 03:00 on the last Sunday of March,
 // both at 01:00 UTC.
-func TestDaylightSaving(t *testing.T) {
+func TestApplyDaylightSaving(t *testing.T) {
 	madrid, err := time.LoadLocation("Europe/Madrid")
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -238,7 +238,7 @@ func TestApply(t *testing.T) {
 }
 
 // Checks the class each request is counted in, its client kind and its status.
-func TestClasses(t *testing.T) {
+func TestApplyClasses(t *testing.T) {
 	withUserAgent := func(event logparse.Event, userAgent string) logparse.Event {
 		event.UserAgent = userAgent
 
@@ -326,7 +326,7 @@ func TestClasses(t *testing.T) {
 }
 
 // A 206 counts a hit only when it starts at byte 0, and its bytes always.
-func TestPartialContent(t *testing.T) {
+func TestApplyPartialContent(t *testing.T) {
 	first := page("h", "/v.mp4", 206, 100, base)
 	first.FirstPart = true
 	batch := applied(
@@ -343,15 +343,15 @@ func TestPartialContent(t *testing.T) {
 }
 
 // A 206 past byte 0 with no body leaves no key in the batch.
-func TestNothingApplied(t *testing.T) {
-	if b := applied(page("h", "/v.mp4", 206, 0, base)); len(b.d) != 0 {
-		t.Errorf("keys = %v, want none", b.d)
+func TestApplyPartialContentEmpty(t *testing.T) {
+	if batch := applied(page("h", "/v.mp4", 206, 0, base)); len(batch.d) != 0 {
+		t.Errorf("keys = %v, want none", batch.d)
 	}
 }
 
 // Hours, days and months are those of the batch's zone: the first instant of 2000 in each zone counts in its first hour
 // of 2000. The zones lie behind and ahead of UTC, by whole hours or not, and one more than 12 hours ahead.
-func TestZone(t *testing.T) {
+func TestApplyZone(t *testing.T) {
 	for _, tc := range []struct {
 		zone   string
 		offset time.Duration // from UTC
@@ -429,7 +429,7 @@ func TestNewBatchPanics(t *testing.T) {
 }
 
 // The valid codes are an option: with only 200, a 304 counts in the class of the other statuses.
-func TestValidCodes(t *testing.T) {
+func TestApplyValidCodes(t *testing.T) {
 	batch := batchIn(time.UTC, Options{ValidCodes: []int{200}, VisitTimeout: DefaultVisitTimeout})
 	batch.Apply(page("h", "/", 200, 1, base))
 	batch.Apply(page("h", "/", 304, 2, base))
@@ -454,7 +454,7 @@ func TestValidCodes(t *testing.T) {
 
 // An index page counts under its directory, with the default index pages or others, in any script, and a file never
 // does.
-func TestIndexPages(t *testing.T) {
+func TestApplyIndexPages(t *testing.T) {
 	month := base.Format("200601")
 	batch := applied(
 		page("h", "/", 200, 1, base),
@@ -498,7 +498,7 @@ func TestIndexPages(t *testing.T) {
 }
 
 // A path and a referrer count once whichever way the log escapes them. A file escaped is still a file.
-func TestOneSpelling(t *testing.T) {
+func TestApplyOneSpelling(t *testing.T) {
 	var events []logparse.Event
 
 	for _, spelling := range []string{"a%C3%B1o", "a%c3%b1o", "a\u00f1o"} {
@@ -529,7 +529,7 @@ func TestOneSpelling(t *testing.T) {
 }
 
 // A batch counts a NotPages type as a file and a Pages type as a page.
-func TestPageLists(t *testing.T) {
+func TestApplyPageLists(t *testing.T) {
 	options := DefaultOptions()
 	options.NotPages, options.Pages = []string{"action"}, []string{"json"}
 	batch := batchIn(time.UTC, options)
@@ -545,7 +545,7 @@ func TestPageLists(t *testing.T) {
 }
 
 // A referrer counts without its query, and not at all when nothing else is left.
-func TestReferrerQuery(t *testing.T) {
+func TestApplyReferrerQuery(t *testing.T) {
 	var events []logparse.Event
 
 	for _, referrer := range []string{"https://r.example/p?q=1", "https://r.example/p", "?q=1"} {
@@ -566,7 +566,7 @@ func TestReferrerQuery(t *testing.T) {
 
 // A path and a referrer lose a fragment. A path loses it before it is checked for a page or an index page, and a
 // referrer left empty counts nothing.
-func TestFragment(t *testing.T) {
+func TestApplyFragment(t *testing.T) {
 	month := base.Format("200601")
 	css := page("h", "/app.css#v1", 200, 1, base)
 	css.Referer = "#top"
@@ -587,7 +587,7 @@ func TestFragment(t *testing.T) {
 
 // A query starts only at "?" by default, and also at an added separator, as the log wrote it. A path loses its query
 // before it is checked for a page, an index page or robots.txt.
-func TestQuerySeparators(t *testing.T) {
+func TestApplyQuerySeparators(t *testing.T) {
 	month := base.Format("200601")
 	event := page("h", "/app;s=1", 200, 1, base)
 	event.Referer = "https://r.example/p;s=1"
@@ -666,7 +666,7 @@ func TestQuerySeparators(t *testing.T) {
 }
 
 // Bandwidth is capped at math.MaxInt64 within a batch.
-func TestBandwidthCapped(t *testing.T) {
+func TestApplyBandwidthCapped(t *testing.T) {
 	event := page("h", "/", 200, math.MaxInt64, base)
 
 	got := countedIn(applied(event, event), encKey(tagDay, "h"), correctHuman)[base.Format("20060102")]
@@ -768,7 +768,7 @@ func TestApplyEvents(t *testing.T) {
 
 // A batch keeps its newest page and the pages with a client of each year, both in the store's zone. A hit that is no
 // page adds to neither, and a page with no client only to the newest page.
-func TestNewestPage(t *testing.T) {
+func TestApplyNewestPage(t *testing.T) {
 	zone := time.FixedZone("UTC+5:30", 5*60*60+30*60)
 	newYear := base.AddDate(1, 0, 0).Add(-5 * time.Hour) // a new year in zone, still the old one in UTC
 	february := newYear.AddDate(0, 1, 0)                 // February in zone, January in UTC

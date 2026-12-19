@@ -64,15 +64,15 @@ func get(t *testing.T, client *http.Client, url string) (response *http.Response
 }
 
 // Over HTTP, a client of the stream gets an update at once and another after a broadcast.
-func TestServeHTTP(t *testing.T) {
-	h := NewHub(DefaultOptions())
+func TestStreamOverHTTP(t *testing.T) {
+	hub := NewHub(DefaultOptions())
 
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	server := httptest.NewServer(hub)
+	t.Cleanup(server.Close)
 
-	_, reader := get(t, &http.Client{Timeout: 5 * time.Second}, srv.URL)
+	_, reader := get(t, &http.Client{Timeout: 5 * time.Second}, server.URL)
 
-	h.Broadcast()
+	hub.Broadcast()
 
 	if got, err := reader.ReadString('\n'); got != "data: update\n" || err != nil {
 		t.Errorf("read after a broadcast %q, %v; want an update", got, err)

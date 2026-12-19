@@ -129,7 +129,7 @@ func TestUniqueHosts(t *testing.T) {
 }
 
 // No client address reaches the store file.
-func TestUniqueNoIP(t *testing.T) {
+func TestFlushNoClientAddress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kirika.db")
 
 	db, err := Open(path, time.Second, "UTC")
@@ -137,8 +137,8 @@ func TestUniqueNoIP(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	evs := visits("h", 0, 5000, base)
-	flush(t, db, evs...)
+	events := visits("h", 0, 5000, base)
+	flush(t, db, events...)
 	closeStore(t, db)
 
 	data, err := os.ReadFile(path)
@@ -146,23 +146,23 @@ func TestUniqueNoIP(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 
-	for _, ev := range evs {
-		if bytes.Contains(data, []byte(ev.ClientIP)) {
-			t.Fatalf("the store file holds the IP %s", ev.ClientIP)
+	for _, event := range events {
+		if bytes.Contains(data, []byte(event.ClientIP)) {
+			t.Fatalf("the store file holds the IP %s", event.ClientIP)
 		}
 	}
 }
 
 // A sketch stays sparse while it holds few clients: ten take tens of bytes.
-func TestSketchSparse(t *testing.T) {
+func TestFlushSketchSparse(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, visits("h", 0, 10, base)...)
 
 	key := uniqKey("h", base.Format("200601"), newClass(false, groupCorrect))
 
 	err := db.file.View(func(tx *bolt.Tx) error {
-		if n := len(tx.Bucket(bktUniq).Get(key)); n == 0 || n > 100 {
-			t.Errorf("the sketch of ten clients takes %d bytes, want 1 to 100", n)
+		if size := len(tx.Bucket(bktUniq).Get(key)); size == 0 || size > 100 {
+			t.Errorf("the sketch of ten clients takes %d bytes, want 1 to 100", size)
 		}
 
 		return nil
@@ -191,7 +191,7 @@ func storedYearKey(t *testing.T, db *DB, year string) []byte {
 }
 
 // A sketch takes each client as an HMAC-SHA256 under its year's key, and each year has its own key, in one flush too.
-func TestSketchKeyed(t *testing.T) {
+func TestFlushSketchKeyed(t *testing.T) {
 	db := openStore(t)
 	nextYear := base.AddDate(1, 0, 0)
 	flush(t, db, append(visits("h", 0, 500, base), visits("h", 0, 500, nextYear)...)...)
@@ -303,7 +303,7 @@ func TestYearCloses(t *testing.T) {
 
 // A page of a closed year, or of an older one that never had a key, counts in all but the unique visitors and makes no
 // key, and the flush tells how many of them have a client.
-func TestClosedYearLatePages(t *testing.T) {
+func TestYearClosedLatePages(t *testing.T) {
 	db := twoYearStore(t)
 	nextYear := base.AddDate(1, 0, 0)
 
@@ -357,7 +357,7 @@ func TestYearClosesAfterItsBatch(t *testing.T) {
 }
 
 // A flush whose newest page is of a closed year leaves the closed years closed.
-func TestClosedYearStays(t *testing.T) {
+func TestYearClosedStays(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, visits("h", 0, 10, base)...)
 	flush(t, db, from(ip(0), page("h", "/", 200, 1, base.AddDate(2, 1, 0))))
@@ -391,22 +391,22 @@ func TestYearZeroOpen(t *testing.T) {
 }
 
 // A flush refuses a last closed year it cannot read.
-func TestClosedYearCorrupt(t *testing.T) {
+func TestYearClosedCorrupt(t *testing.T) {
 	for _, stored := range []string{"", "x", "-1"} {
 		db := openStore(t)
 		putRaw(t, db, bktMeta, metaClosed, []byte(stored))
 
-		b := db.NewBatch(DefaultOptions())
-		b.Apply(page("h", "/", 200, 1, base))
+		batch := db.NewBatch(DefaultOptions())
+		batch.Apply(page("h", "/", 200, 1, base))
 
-		if _, err := db.Flush(b); !errors.Is(err, errClosedCorrupt) {
+		if _, err := db.Flush(batch); !errors.Is(err, errClosedCorrupt) {
 			t.Errorf("last closed year %q: err = %v, want errClosedCorrupt", stored, err)
 		}
 	}
 }
 
 // A page of February of the year 1 closes the year 0, a last closed year the next flush reads.
-func TestClosedYearZero(t *testing.T) {
+func TestYearZeroCloses(t *testing.T) {
 	db := openStore(t)
 	february := base.AddDate(-1999, 1, 0)
 	flush(t, db, page("h", "/", 200, 1, february))
@@ -422,10 +422,10 @@ func TestClosedYearZero(t *testing.T) {
 		t.Fatalf("view: %v", err)
 	}
 
-	b := db.NewBatch(DefaultOptions())
-	b.Apply(page("h", "/", 200, 1, february.AddDate(0, 1, 0)))
+	batch := db.NewBatch(DefaultOptions())
+	batch.Apply(page("h", "/", 200, 1, february.AddDate(0, 1, 0)))
 
-	if _, err := db.Flush(b); err != nil {
+	if _, err := db.Flush(batch); err != nil {
 		t.Errorf("flush after the year 0 closed: %v", err)
 	}
 }

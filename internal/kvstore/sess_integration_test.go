@@ -158,11 +158,12 @@ func TestVisitZone(t *testing.T) {
 }
 
 // A stored session whose visits all end in the flush that adds a page to it is deleted.
-func TestTouchedSessionEnds(t *testing.T) {
+func TestSessionTouchedEnds(t *testing.T) {
 	db := openStore(t)
-	t0 := at(1, 10)
-	flush(t, db, req("h", "192.0.2.1", "/a", t0))
-	flush(t, db, req("h", "192.0.2.1", "/b", t0.Add(10*time.Minute)), req("h", "192.0.2.2", "/", t0.Add(2*time.Hour)))
+	first := at(1, 10)
+	flush(t, db, req("h", "192.0.2.1", "/a", first))
+	flush(t, db, req("h", "192.0.2.1", "/b", first.Add(10*time.Minute)), req("h", "192.0.2.2", "/",
+		first.Add(2*time.Hour)))
 
 	if got := sessionCount(t, db); got != 1 {
 		t.Errorf("%d sessions, want 1", got)
@@ -171,7 +172,7 @@ func TestTouchedSessionEnds(t *testing.T) {
 
 // Two stored sessions that the flush adds no page to and whose visits end in it are both deleted, so each exit counts
 // once.
-func TestUntouchedSessionsEnd(t *testing.T) {
+func TestSessionsUntouchedEnd(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, req("h", "192.0.2.1", "/a", at(1, 10)), req("h", "192.0.2.2", "/b", at(1, 10)))
 	flush(t, db, req("h", "192.0.2.3", "/c", at(1, 12)))
@@ -217,7 +218,7 @@ func TestFlushWithoutPages(t *testing.T) {
 }
 
 // A bot's visit counts its exit under bots only.
-func TestBotExit(t *testing.T) {
+func TestVisitBotExit(t *testing.T) {
 	db := openStore(t)
 	bot := req("h", "192.0.2.1", "/a", at(1, 10))
 	bot.UserAgent = botUA
@@ -233,21 +234,21 @@ func TestBotExit(t *testing.T) {
 
 // A visit enters on its first page and exits on its latest, files take no part, and an idle visit ends and its session
 // is deleted.
-func TestEntryExit(t *testing.T) {
+func TestVisitEntryExit(t *testing.T) {
 	db := openStore(t)
-	t0 := at(1, 10)
+	first := at(1, 10)
 	flush(t, db,
-		req("h", "192.0.2.1", "/a", t0),
-		req("h", "192.0.2.1", "/b", t0.Add(time.Minute)),
-		req("h", "192.0.2.1", "/logo.png", t0.Add(2*time.Minute)),
-		req("h", "192.0.2.2", "/logo.png", t0),
+		req("h", "192.0.2.1", "/a", first),
+		req("h", "192.0.2.1", "/b", first.Add(time.Minute)),
+		req("h", "192.0.2.1", "/logo.png", first.Add(2*time.Minute)),
+		req("h", "192.0.2.2", "/logo.png", first),
 	)
 
 	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); len(got) != 0 {
 		t.Errorf("exit pages of open visits = %+v, want none", got)
 	}
 
-	flush(t, db, req("h", "192.0.2.3", "/c", t0.Add(time.Hour+3*time.Minute)))
+	flush(t, db, req("h", "192.0.2.3", "/c", first.Add(time.Hour+3*time.Minute)))
 
 	want := map[string]Counts{"/b": {Visits: 1}}
 	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
@@ -269,7 +270,7 @@ func TestEntryExit(t *testing.T) {
 }
 
 // Entry and exit pages are counted as the URLs are: without their query, and an index page under its directory.
-func TestEntryExitPaths(t *testing.T) {
+func TestVisitEntryExitPaths(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, req("h", "192.0.2.1", "/index.html?from=x", base), req("h", "192.0.2.2", "/", base.Add(2*time.Hour)))
 
@@ -285,11 +286,11 @@ func TestEntryExitPaths(t *testing.T) {
 }
 
 // A flush ends visits by their host's newest page in the batch: a log's lines can come out of order.
-func TestEndByHostNewest(t *testing.T) {
+func TestFlushEndsByHostNewest(t *testing.T) {
 	db := openStore(t)
-	t0 := at(1, 10)
-	flush(t, db, req("h", "192.0.2.1", "/a", t0.Add(30*time.Minute)))
-	flush(t, db, req("h", "192.0.2.2", "/b", t0.Add(2*time.Hour)), req("h", "192.0.2.3", "/c", t0))
+	earliest := at(1, 10)
+	flush(t, db, req("h", "192.0.2.1", "/a", earliest.Add(30*time.Minute)))
+	flush(t, db, req("h", "192.0.2.2", "/b", earliest.Add(2*time.Hour)), req("h", "192.0.2.3", "/c", earliest))
 
 	want := map[string]Counts{"/a": {Visits: 1}, "/c": {Visits: 1}}
 	if got := breakdown(t, db, "h", Exits, "2000-01", Filter{}); !reflect.DeepEqual(got, want) {
@@ -332,7 +333,7 @@ func TestVisitAhead(t *testing.T) {
 
 // An older log read after a newer one counts its own visits and, within 31 days, ends none of the newer: their next
 // pages join them.
-func TestOldLogAfterNew(t *testing.T) {
+func TestVisitOldLogAfterNew(t *testing.T) {
 	db := openStore(t)
 	newer := at(1, 10).AddDate(0, 1, 0)
 	flush(t, db, req("h", "192.0.2.1", "/new", newer))
@@ -356,7 +357,7 @@ func TestOldLogAfterNew(t *testing.T) {
 
 // Within 31 days, a flush ends no visit of a host it has no page of: a quiet host's log read after a busy one's goes on
 // with its visits, and so do the busy host's next pages.
-func TestQuietHostAfterBusy(t *testing.T) {
+func TestVisitQuietHostAfterBusy(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, req("quiet", "192.0.2.1", "/a", at(1, 10)))
 	flush(t, db, req("busy", "192.0.2.2", "/x", at(1, 12)))
@@ -371,7 +372,7 @@ func TestQuietHostAfterBusy(t *testing.T) {
 }
 
 // A visit more than 31 days behind a flush's newest page ends, whatever its host, and its session is deleted.
-func TestAbandonedVisit(t *testing.T) {
+func TestVisitAbandoned(t *testing.T) {
 	db := openStore(t)
 	monthOn := at(1, 10).AddDate(0, 1, 0) // January has 31 days
 	flush(t, db, req("quiet", "192.0.2.1", "/a", at(1, 10)))
@@ -393,7 +394,7 @@ func TestAbandonedVisit(t *testing.T) {
 }
 
 // An exit counts in the month its visit ended, even when a page of a later month ends it.
-func TestExitMonth(t *testing.T) {
+func TestVisitExitMonth(t *testing.T) {
 	db := openStore(t)
 	end := base.AddDate(0, 1, 0).Add(-10 * time.Minute)
 	flush(t, db, req("h", "192.0.2.1", "/a", end), req("h", "192.0.2.2", "/", end.Add(2*time.Hour)))
@@ -404,7 +405,7 @@ func TestExitMonth(t *testing.T) {
 }
 
 // A request older than its visit's latest moves neither its time nor its exit.
-func TestOutOfOrder(t *testing.T) {
+func TestVisitOutOfOrder(t *testing.T) {
 	db := openStore(t)
 	flush(t, db,
 		req("h", "192.0.2.1", "/b", at(1, 10).Add(5*time.Minute)),
@@ -424,7 +425,7 @@ func TestOutOfOrder(t *testing.T) {
 }
 
 // Of two pages in the same second, the later in the log is the visit's exit.
-func TestSameSecondExit(t *testing.T) {
+func TestVisitSameSecondExit(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, req("h", "192.0.2.1", "/a", base), req("h", "192.0.2.1", "/b", base))
 	flush(t, db, req("h", "192.0.2.2", "/", base.Add(2*time.Hour)))
@@ -461,7 +462,7 @@ func TestVisitsOnce(t *testing.T) {
 
 // An unreadable session, as one of another format or at a time no log holds, counts as none, and the next flush deletes
 // it.
-func TestUnreadableSession(t *testing.T) {
+func TestSessionUnreadable(t *testing.T) {
 	farPast := encodeSession(session{class: correctHuman, host: "h", visits: []visit{{"/x", math.MinInt64}}})
 
 	for name, value := range map[string][]byte{"another format": {0}, "a time out of range": farPast} {

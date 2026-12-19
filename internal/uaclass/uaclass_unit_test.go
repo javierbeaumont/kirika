@@ -72,17 +72,27 @@ func TestClassifyMarkers(t *testing.T) {
 	}
 }
 
-// Each list holds non-empty lowercase markers, sorted and free of duplicates.
-func TestMarkerLists(t *testing.T) {
-	for name, markers := range map[string][]string{"botMarkers": botMarkers, "mobileMarkers": mobileMarkers} {
-		for i, m := range markers {
-			if m == "" || m != strings.ToLower(m) {
-				t.Errorf("%s[%d] = %q, want a non-empty lowercase marker", name, i, m)
-			}
+// The bot markers are non-empty, lowercase, sorted and unique.
+func TestBotMarkers(t *testing.T) {
+	checkMarkers(t, botMarkers)
+}
 
-			if i > 0 && m <= markers[i-1] {
-				t.Errorf("%s: %q after %q, want sorted and unique", name, m, markers[i-1])
-			}
+// The mobile markers are non-empty, lowercase, sorted and unique.
+func TestMobileMarkers(t *testing.T) {
+	checkMarkers(t, mobileMarkers)
+}
+
+// Fails t unless each marker is non-empty and lowercase and comes after the one before.
+func checkMarkers(t *testing.T, markers []string) {
+	t.Helper()
+
+	for i, marker := range markers {
+		if marker == "" || marker != strings.ToLower(marker) {
+			t.Errorf("markers[%d] = %q, want a non-empty lowercase marker", i, marker)
+		}
+
+		if i > 0 && marker <= markers[i-1] {
+			t.Errorf("%q after %q, want sorted and unique", marker, markers[i-1])
 		}
 	}
 }

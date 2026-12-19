@@ -229,7 +229,7 @@ func TestNewHubWriteTimeout(t *testing.T) {
 // A stream sends its headers and an update at once, and another after a broadcast, each under a write deadline that it
 // clears once flushed. It ends when its client leaves, with a deadline for the server's last write. Each deadline is
 // the hub's write timeout away.
-func TestServe(t *testing.T) {
+func TestServeHTTP(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(DefaultOptions())
 		hub.writeTimeout = time.Minute
@@ -286,7 +286,7 @@ func TestServe(t *testing.T) {
 }
 
 // A stream sends a comment every keepalive interval, and not before.
-func TestServeKeepalive(t *testing.T) {
+func TestServeHTTPKeepalive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(DefaultOptions())
 		writer := newStream()
@@ -319,7 +319,7 @@ func TestServeKeepalive(t *testing.T) {
 
 // A stream ends when setting a deadline, writing, flushing or clearing the deadline fails, on its first update, a later
 // one or a keepalive.
-func TestServeFails(t *testing.T) {
+func TestServeHTTPFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, step := range []string{"deadline", "write", "flush", "clear"} {
 			for _, when := range []string{"start", "update", "keepalive"} {
@@ -357,7 +357,7 @@ func TestServeFails(t *testing.T) {
 }
 
 // Past Options.MaxStreams a stream is refused, until another ends.
-func TestServeFull(t *testing.T) {
+func TestServeHTTPFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
 		take := func() (end func()) {
@@ -404,7 +404,7 @@ func TestClose(t *testing.T) {
 }
 
 // A method other than GET gets a 405 that allows GET, and takes no stream.
-func TestServeMethod(t *testing.T) {
+func TestServeHTTPMethod(t *testing.T) {
 	hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 1})
 
 	for _, method := range []string{http.MethodHead, http.MethodPost} {

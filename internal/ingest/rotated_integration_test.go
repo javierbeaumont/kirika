@@ -433,7 +433,7 @@ func TestRotatedNothingBefore(t *testing.T) {
 
 // A reader that keeps its log open does not look in the rotated files: of a log copied aside and truncated in place, it
 // takes only the lines the log holds now.
-func TestCopyTruncateKept(t *testing.T) {
+func TestRotateCopyTruncate(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1))

@@ -182,7 +182,7 @@ func read(t *testing.T, r *Reader) Result {
 
 // A read tells how many of its counted lines are pages with a client of a year the store had closed before their flush:
 // none of a year their own flush closes, nor of the year after the last closed one.
-func TestClosedYearPages(t *testing.T) {
+func TestReadClosedYearPages(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 3)+ncsa("192.0.2.1", "GET", "/", base.AddDate(1, 1, 0))+"\n")
@@ -206,7 +206,7 @@ func TestClosedYearPages(t *testing.T) {
 
 // A chunk whose page closes a year makes that year's pages in the next chunks pages of a closed year, which a read
 // stopped after their flush still counts.
-func TestClosedYearPagesChunks(t *testing.T) {
+func TestChunksClosedYearPages(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, ncsa("192.0.2.1", "GET", "/", base.AddDate(1, 1, 0))+"\n"+gets(0, 3))
@@ -277,12 +277,12 @@ func TestRead(t *testing.T) {
 
 // A log the path holds anew is read from its start, whether it grew past the old offset, is shorter or is empty, and so
 // is a log in the place of a missing one.
-func TestNewLog(t *testing.T) {
+func TestReadNewLog(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
-	r := reader(t, db, path)
+	logReader := reader(t, db, path)
 
-	if _, err := r.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := logReader.Read(t.Context()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Read of a missing log: %v, want os.ErrNotExist", err)
 	}
 
@@ -298,7 +298,7 @@ func TestNewLog(t *testing.T) {
 	} {
 		writeLog(t, path, tc.log)
 
-		if got := read(t, r); got.Counted != tc.want {
+		if got := read(t, logReader); got.Counted != tc.want {
 			t.Errorf("a new log of %d bytes: %d lines counted, want %d", len(tc.log), got.Counted, tc.want)
 		}
 	}
@@ -309,53 +309,53 @@ func TestNewLog(t *testing.T) {
 }
 
 // A last line with no newline waits for the next read, and then counts once.
-func TestPartialLine(t *testing.T) {
+func TestReadPartialLine(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	whole := gets(1, 1)
 	writeLog(t, path, gets(0, 1)+whole[:20])
-	r := reader(t, db, path)
+	logReader := reader(t, db, path)
 
-	if got := read(t, r); got != (Result{Counted: 1}) {
+	if got := read(t, logReader); got != (Result{Counted: 1}) {
 		t.Errorf("Read with a line cut = %+v, want 1 counted", got)
 	}
 
 	appendLog(t, path, whole[20:])
 
-	if got := read(t, r); got != (Result{Counted: 1}) || hits(t, db) != 2 {
+	if got := read(t, logReader); got != (Result{Counted: 1}) || hits(t, db) != 2 {
 		t.Errorf("Read of the rest = %+v, %d hits; want 1 counted, 2 hits", got, hits(t, db))
 	}
 }
 
 // A log whose lines end with CRLF reads and resumes as one with LF.
-func TestCRLF(t *testing.T) {
+func TestReadCRLF(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
-	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	crlf := func(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
 	writeLog(t, path, crlf(gets(0, 2)))
-	r := reader(t, db, path)
-	read(t, r)
+	logReader := reader(t, db, path)
+	read(t, logReader)
 	appendLog(t, path, crlf(gets(2, 1)))
 
-	if got := read(t, r); got != (Result{Counted: 1}) || hits(t, db) != 3 {
+	if got := read(t, logReader); got != (Result{Counted: 1}) || hits(t, db) != 3 {
 		t.Errorf("Read after CRLF lines = %+v, %d hits; want 1 counted, 3 hits", got, hits(t, db))
 	}
 }
 
 // A read that ends on a line longer than 1 MiB goes on after it.
-func TestLongLastLine(t *testing.T) {
+func TestReadLongLastLine(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1)+strings.Repeat("x", maxLine+1)+"\n")
-	r := reader(t, db, path)
+	logReader := reader(t, db, path)
 
-	if got := read(t, r); got != (Result{Counted: 1, TooLong: 1}) {
+	if got := read(t, logReader); got != (Result{Counted: 1, TooLong: 1}) {
 		t.Errorf("first Read = %+v, want 1 counted and 1 too long", got)
 	}
 
 	appendLog(t, path, gets(1, 1))
 
-	if got := read(t, r); got != (Result{Counted: 1}) {
+	if got := read(t, logReader); got != (Result{Counted: 1}) {
 		t.Errorf("next Read = %+v, want 1 counted", got)
 	}
 }
@@ -393,7 +393,7 @@ func readReasons(t *testing.T) (lines []string, got Result, logged string) {
 
 // Each line of a read adds to the counter of its fate. A line dated 24 hours ahead of the read counts, and one a second
 // later does not.
-func TestReasonsCounted(t *testing.T) {
+func TestReadReasonsCounted(t *testing.T) {
 	_, got, _ := readReasons(t)
 
 	want := Result{Counted: 2, Blank: 1, Dropped: 1, Malformed: 1, Binary: 1, TooLong: 1, BadDate: 2}
@@ -404,7 +404,7 @@ func TestReasonsCounted(t *testing.T) {
 
 // Each line not counted is told once at debug level with its number, offset and reason; a counted one, even dated 24
 // hours ahead of the read, is not told.
-func TestReasonsTold(t *testing.T) {
+func TestReadReasonsTold(t *testing.T) {
 	lines, _, logged := readReasons(t)
 	offset := 0
 
@@ -432,7 +432,7 @@ func TestReasonsTold(t *testing.T) {
 }
 
 // No report of a line not counted holds its client address.
-func TestReasonsNoClient(t *testing.T) {
+func TestReadReasonsNoClient(t *testing.T) {
 	if _, _, logged := readReasons(t); strings.Contains(logged, "192.0.2.1") {
 		t.Errorf("a report holds a client address:\n%s", logged)
 	}
@@ -440,7 +440,7 @@ func TestReasonsNoClient(t *testing.T) {
 
 // A line keeps its number from the start of its log across reads, in the reports and the state, and a new log numbers
 // its lines from 1 again.
-func TestLineNumbers(t *testing.T) {
+func TestReadLineNumbers(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 2))
@@ -668,7 +668,7 @@ func TestFirstReadNotAccess(t *testing.T) {
 
 // A line in the year 10000 of the store's zone is unreadable: its nine-digit day key would break Hosts for the whole
 // store.
-func TestYear10000(t *testing.T) {
+func TestReadYear10000(t *testing.T) {
 	db := openZone(t, "Pacific/Kiritimati")
 	path := filepath.Join(t.TempDir(), "access.log")
 	end := base.AddDate(8000, 0, 0).Add(-14 * time.Hour) // the first instant of the year 10000 in the store's zone
@@ -693,12 +693,12 @@ func TestYear10000(t *testing.T) {
 
 // Once the path has a state, a read skips unreadable lines with none readable and goes on after them, and so does the
 // read of a new log in its place.
-func TestSkipUnreadable(t *testing.T) {
+func TestReadSkipsUnreadable(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1))
-	r := reader(t, db, path)
-	read(t, r)
+	logReader := reader(t, db, path)
+	read(t, logReader)
 
 	for _, tc := range []struct {
 		name string
@@ -712,7 +712,7 @@ func TestSkipUnreadable(t *testing.T) {
 	} {
 		tc.log()
 
-		if got := read(t, r); got != tc.want {
+		if got := read(t, logReader); got != tc.want {
 			t.Errorf("%s: Read = %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
@@ -986,7 +986,7 @@ func noLineState(t *testing.T, lines int) kvstore.LogState {
 }
 
 // A state of no line read takes the log from its start, even when its first line has the state's checksum.
-func TestNoLineState(t *testing.T) {
+func TestReadNoLineState(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1))
@@ -1027,7 +1027,7 @@ func TestDeletedStopped(t *testing.T) {
 }
 
 // A failed read releases the log it opened.
-func TestFailedReadCloses(t *testing.T) {
+func TestReadFailedCloses(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, "garbage\n")
@@ -1303,8 +1303,8 @@ func putRaw(t *testing.T, store, bkt, key string, v []byte) {
 }
 
 // A read fails on a log state it cannot use: unreadable, or with a negative offset.
-func TestBadState(t *testing.T) {
-	for name, v := range map[string][]byte{
+func TestReadBadState(t *testing.T) {
+	for name, stored := range map[string][]byte{
 		"unreadable":      []byte("bad"),
 		"negative offset": append([]byte{1, 2, 1}, make([]byte, 8)...), // version 1, line 1, offset -1
 	} {
@@ -1321,7 +1321,7 @@ func TestBadState(t *testing.T) {
 			t.Fatalf("close: %v", err)
 		}
 
-		putRaw(t, store, "state", path, v)
+		putRaw(t, store, "state", path, stored)
 
 		db, err = kvstore.Open(store, time.Second, "UTC")
 		if err != nil {
@@ -1383,12 +1383,12 @@ func TestFlushError(t *testing.T) {
 }
 
 // A read of a path that is a directory fails, whether or not the path has a state.
-func TestDirectory(t *testing.T) {
+func TestReadDirectory(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1))
-	r := reader(t, db, path)
-	read(t, r)
+	logReader := reader(t, db, path)
+	read(t, logReader)
 
 	if err := os.Remove(path); err != nil {
 		t.Fatalf("remove: %v", err)
@@ -1406,7 +1406,7 @@ func TestDirectory(t *testing.T) {
 }
 
 // A relative path names the same log, and so the same state, as its absolute form.
-func TestRelativePath(t *testing.T) {
+func TestReadRelativePath(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
@@ -1420,7 +1420,7 @@ func TestRelativePath(t *testing.T) {
 }
 
 // The counting rules of the options reach the store: with 404 the only valid code, a 200 is another status.
-func TestCountOptions(t *testing.T) {
+func TestReadCountOptions(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	writeLog(t, path, gets(0, 1))
@@ -1444,7 +1444,7 @@ func TestCountOptions(t *testing.T) {
 }
 
 // With NoUserAgent, a client is a human of kind unknown, whether its line names a browser or none.
-func TestNoUserAgent(t *testing.T) {
+func TestReadNoUserAgent(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	browser := ncsa("10.0.0.1", "GET", "/", base)
@@ -1475,7 +1475,7 @@ func TestNoUserAgent(t *testing.T) {
 }
 
 // Without a clock, a read measures the 24 hours a line may be ahead from the time it runs.
-func TestClock(t *testing.T) {
+func TestReadWithoutClock(t *testing.T) {
 	db := openStore(t)
 	path := filepath.Join(t.TempDir(), "access.log")
 	now := time.Now()

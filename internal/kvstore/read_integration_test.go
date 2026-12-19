@@ -188,7 +188,7 @@ func TestSeriesFilters(t *testing.T) {
 }
 
 // A request that counts nothing, as a 206 past byte 0 with no body, lists no value, bucket or host.
-func TestNothingCounted(t *testing.T) {
+func TestReadNothingCounted(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, page("h", "/v.mp4", 206, 0, at(1, 0)))
 
@@ -206,7 +206,7 @@ func TestNothingCounted(t *testing.T) {
 }
 
 // A request that counts only its bytes, as a 206 past byte 0, lists its value and bucket.
-func TestBytesOnly(t *testing.T) {
+func TestReadBytesOnly(t *testing.T) {
 	db := openStore(t)
 	flush(t, db, page("h", "/v.mp4", 206, 5, at(1, 0)))
 

@@ -344,7 +344,7 @@ func TestOpenEmptyFile(t *testing.T) {
 }
 
 // Every read of a closed store is an error.
-func TestClosedStore(t *testing.T) {
+func TestReadClosedStore(t *testing.T) {
 	db := openStore(t)
 	closeStore(t, db)
 
@@ -365,7 +365,7 @@ func TestClosedStore(t *testing.T) {
 }
 
 // A store's salt is 16 bytes, generated on its first open, kept on reopening and its own.
-func TestSalt(t *testing.T) {
+func TestOpenSalt(t *testing.T) {
 	salts := make([][]byte, 0, 4)
 
 	for range 2 {
@@ -396,7 +396,7 @@ func TestSalt(t *testing.T) {
 }
 
 // A stored salt of another size is refused, and the refused store releases its lock.
-func TestSaltCorrupt(t *testing.T) {
+func TestOpenSaltCorrupt(t *testing.T) {
 	for _, salt := range [][]byte{{}, make([]byte, saltLen-1), make([]byte, saltLen+1)} {
 		path := storePath(t)
 		setMeta(t, path, metaSalt, salt)
@@ -415,7 +415,7 @@ func TestSaltCorrupt(t *testing.T) {
 }
 
 // A salt read from the store does not point into the file's mapping, which bbolt releases on Close.
-func TestSaltOutlivesMapping(t *testing.T) {
+func TestOpenSaltOutlivesMapping(t *testing.T) {
 	path := storePath(t)
 	setMeta(t, path, []byte("filler"), make([]byte, 4096)) // a meta bucket this large is not inline
 
