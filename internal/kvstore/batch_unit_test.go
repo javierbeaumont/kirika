@@ -142,7 +142,7 @@ func TestApplyDaylightSaving(t *testing.T) {
 func countedIn(batch *Batch, prefix []byte, trafficClass class) map[string]Counts {
 	counted := map[string]Counts{}
 
-	for key, counters := range batch.d {
+	for key, counters := range batch.counted {
 		rest, found := strings.CutPrefix(key, string(prefix))
 		if !found {
 			continue
@@ -282,7 +282,7 @@ func TestApplyClasses(t *testing.T) {
 		batch := applied(tc.event)
 		want := newClass(tc.bot, tc.group)
 
-		got := batch.d[string(timeKey(tagDay, "h", base.Format("20060102")))]
+		got := batch.counted[string(timeKey(tagDay, "h", base.Format("20060102")))]
 		if len(got) != 1 || got[0].class != want {
 			t.Errorf("%s: counted in %+v, want class %d only", tc.name, got, want)
 		}
@@ -344,8 +344,8 @@ func TestApplyPartialContent(t *testing.T) {
 
 // A 206 past byte 0 with no body leaves no key in the batch.
 func TestApplyPartialContentEmpty(t *testing.T) {
-	if batch := applied(page("h", "/v.mp4", 206, 0, base)); len(batch.d) != 0 {
-		t.Errorf("keys = %v, want none", batch.d)
+	if batch := applied(page("h", "/v.mp4", 206, 0, base)); len(batch.counted) != 0 {
+		t.Errorf("keys = %v, want none", batch.counted)
 	}
 }
 
@@ -788,21 +788,39 @@ func TestApplyNewestPage(t *testing.T) {
 	}
 }
 
-// A batch with neither counters nor log states returns 0 pages of a closed year and no error, and opens no transaction:
-// this store has no file to open one on.
+// The days are those of the day keys, by host; an hour key, a dimension key and a day key of no real day add none.
+func TestDays(t *testing.T) {
+	counted := tally{{correctHuman, Counts{Hits: 1}}}
+	tallies := map[string]tally{
+		string(timeKey(tagDay, "h", base.Format("20060102"))):                  counted,
+		string(timeKey(tagDay, "q", base.AddDate(0, 0, 1).Format("20060102"))): counted,
+		string(timeKey(tagHour, "r", base.Format("2006010215"))):               counted,
+		string(dimKey(tagExit, "s", base.Format("200601"), "/")):               counted,
+		string(timeKey(tagDay, "t", base.Format("200601")+"32")):               counted,
+	}
+
+	want := Changes{"h": {base.Format("2006-01-02"): true}, "q": {base.AddDate(0, 0, 1).Format("2006-01-02"): true}}
+	if got := days(tallies); !reflect.DeepEqual(got, want) {
+		t.Errorf("days %v, want %v", got, want)
+	}
+}
+
+// A batch with neither counters nor log states returns 0 pages of a closed year, no change and no error, and opens no
+// transaction: this store has no file to open one on.
 func TestFlushEmpty(t *testing.T) {
 	var (
 		closedYearPages int
+		changed         Changes
 		err             error
 	)
 
-	flushEmpty := func() { closedYearPages, err = (&DB{}).Flush(batchIn(time.UTC, DefaultOptions())) }
+	flushEmpty := func() { closedYearPages, changed, err = (&DB{}).Flush(batchIn(time.UTC, DefaultOptions())) }
 	if text := panicOf(flushEmpty); text != "" {
 		t.Fatalf("Flush of an empty batch opened a transaction: %s", text)
 	}
 
-	if closedYearPages != 0 || err != nil {
-		t.Errorf("Flush of an empty batch = %d, %v; want 0, nil", closedYearPages, err)
+	if closedYearPages != 0 || changed != nil || err != nil {
+		t.Errorf("Flush of an empty batch = %d, %v, %v; want 0, nil, nil", closedYearPages, changed, err)
 	}
 }
 

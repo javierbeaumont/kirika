@@ -270,8 +270,8 @@ func TestAddPageZone(t *testing.T) {
 }
 
 // A visit ends when it is more than the timeout behind its host's newest page in the batch, or more than abandonedAfter
-// before or after the batch's newest page, whatever its host. Then it leaves the session and its exit counts once, in
-// the month of its latest page.
+// before or after the batch's newest page, whatever its host. Then it leaves the session, its exit counts once in the
+// month of its latest page, and that page's day joins the batch's ended days.
 func TestEndVisits(t *testing.T) {
 	batch := batchIn(time.UTC, DefaultOptions())
 	start := base.Unix()
@@ -295,6 +295,9 @@ func TestEndVisits(t *testing.T) {
 		{"another host, before 1970", "q", old, old - 2*hour, false},
 	} {
 		tallies := map[string]tally{}
+
+		clear(batch.ended)
+
 		clientSession := session{class: correctHuman, host: tc.host, visits: []visit{{"/p", tc.last}}}
 		newest := newestPages{all: tc.newest, byHost: map[string]int64{"h": tc.newest}}
 		ended := endVisits(&clientSession, newest, batch, tallies)
@@ -303,15 +306,22 @@ func TestEndVisits(t *testing.T) {
 			t.Errorf("%s: %d ended, %d left; want ended = %v", tc.name, ended, len(clientSession.visits), tc.ends)
 		}
 
-		want := map[string]tally{}
+		want, wantChanged := map[string]tally{}, Changes{}
 
 		if tc.ends {
-			month := time.Unix(tc.last, 0).UTC().Format("200601")
-			want[string(dimKey(tagExit, tc.host, month, "/p"))] = tally{{correctHuman, Counts{Visits: 1}}}
+			last := time.Unix(tc.last, 0).UTC()
+			exit := dimKey(tagExit, tc.host, last.Format("200601"), "/p")
+			want[string(exit)] = tally{{correctHuman, Counts{Visits: 1}}}
+
+			wantChanged.add(tc.host, last.Format("2006-01-02"))
 		}
 
 		if !reflect.DeepEqual(tallies, want) {
 			t.Errorf("%s: exits = %+v, want %+v", tc.name, tallies, want)
+		}
+
+		if !reflect.DeepEqual(batch.ended, wantChanged) {
+			t.Errorf("%s: days of the ended visits %v, want %v", tc.name, batch.ended, wantChanged)
 		}
 	}
 }
@@ -389,14 +399,19 @@ func TestNewestPagesAdd(t *testing.T) {
 	}
 }
 
-// A visit's exit counts once, under its session's host and class, in the month of its latest page in the zone given.
+// A visit's exit counts once, under its session's host and class, in the month of its latest page in the zone given,
+// and that page's day in the zone joins the changed days.
 func TestEndVisit(t *testing.T) {
-	tallies := map[string]tally{}
+	tallies, changed := map[string]tally{}, Changes{}
 	ahead := time.FixedZone("UTC+13", 13*60*60)
-	endVisit(tallies, session{class: correctHuman, host: "h"}, visit{"/p", base.Add(-time.Hour).Unix()}, ahead)
+	endVisit(tallies, changed, session{class: correctHuman, host: "h"}, visit{"/p", base.Add(-time.Hour).Unix()}, ahead)
 
 	key := string(dimKey(tagExit, "h", base.Format("200601"), "/p"))
 	if want := map[string]tally{key: {{correctHuman, Counts{Visits: 1}}}}; !reflect.DeepEqual(tallies, want) {
 		t.Errorf("exits = %+v, want %+v", tallies, want)
+	}
+
+	if want := (Changes{"h": {base.Format("2006-01-02"): true}}); !reflect.DeepEqual(changed, want) {
+		t.Errorf("changed = %v, want %v", changed, want)
 	}
 }

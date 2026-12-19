@@ -45,16 +45,16 @@ func logState(t *testing.T, db *DB, path string) (LogState, bool) {
 func TestState(t *testing.T) {
 	db := openStore(t)
 
-	if s, ok := logState(t, db, "/a.log"); ok {
-		t.Fatalf("State before any flush = %+v", s)
+	if state, ok := logState(t, db, "/a.log"); ok {
+		t.Fatalf("State before any flush = %+v", state)
 	}
 
-	b := db.NewBatch(DefaultOptions())
-	b.SetState("/a.log", LogState{Line: 1, Offset: 10, Sum: [8]byte{1}})
-	b.SetState("/a.log", LogState{Line: 2, Offset: 20, Sum: [8]byte{2}})
-	b.SetState("/b.log", LogState{Line: 3, Offset: 30, Sum: [8]byte{3}})
+	batch := db.NewBatch(DefaultOptions())
+	batch.SetState("/a.log", LogState{Line: 1, Offset: 10, Sum: [8]byte{1}})
+	batch.SetState("/a.log", LogState{Line: 2, Offset: 20, Sum: [8]byte{2}})
+	batch.SetState("/b.log", LogState{Line: 3, Offset: 30, Sum: [8]byte{3}})
 
-	if _, err := db.Flush(b); err != nil {
+	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 
@@ -62,10 +62,10 @@ func TestState(t *testing.T) {
 		t.Errorf("State after a flush with no event = %+v, %v; want line 2", got, ok)
 	}
 
-	b.Apply(page("h", "/", 200, 1, base))
-	b.SetState("/a.log", LogState{Line: 4, Offset: 40, Sum: [8]byte{4}})
+	batch.Apply(page("h", "/", 200, 1, base))
+	batch.SetState("/a.log", LogState{Line: 4, Offset: 40, Sum: [8]byte{4}})
 
-	if _, err := db.Flush(b); err != nil {
+	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 
@@ -83,10 +83,10 @@ func TestState(t *testing.T) {
 func TestStateNoPath(t *testing.T) {
 	db := openStore(t)
 
-	b := db.NewBatch(DefaultOptions())
-	b.SetState("", LogState{Offset: 1})
+	batch := db.NewBatch(DefaultOptions())
+	batch.SetState("", LogState{Offset: 1})
 
-	if _, err := db.Flush(b); !errors.Is(err, berrors.ErrKeyRequired) {
+	if _, _, err := db.Flush(batch); !errors.Is(err, berrors.ErrKeyRequired) {
 		t.Errorf("Flush: err = %v, want ErrKeyRequired", err)
 	}
 }

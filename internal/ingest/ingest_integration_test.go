@@ -994,7 +994,7 @@ func TestReadNoLineState(t *testing.T) {
 	batch := db.NewBatch(kvstore.DefaultOptions())
 	batch.SetState(path, noLineState(t, 1))
 
-	if _, err := db.Flush(batch); err != nil {
+	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 

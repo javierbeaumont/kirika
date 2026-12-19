@@ -246,16 +246,16 @@ func TestFlushSketchKeyed(t *testing.T) {
 	}
 }
 
-// Flushes evs in one batch and returns how many of its pages with a client are of a closed year.
-func flushClosed(t *testing.T, db *DB, evs ...logparse.Event) int {
+// Flushes events in one batch and returns how many of its pages with a client are of a closed year.
+func flushClosed(t *testing.T, db *DB, events ...logparse.Event) int {
 	t.Helper()
 
-	b := db.NewBatch(DefaultOptions())
-	for _, ev := range evs {
-		b.Apply(ev)
+	batch := db.NewBatch(DefaultOptions())
+	for _, event := range events {
+		batch.Apply(event)
 	}
 
-	closedYearPages, err := db.Flush(b)
+	closedYearPages, _, err := db.Flush(batch)
 	if err != nil {
 		t.Fatalf("flush: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestYearClosedCorrupt(t *testing.T) {
 		batch := db.NewBatch(DefaultOptions())
 		batch.Apply(page("h", "/", 200, 1, base))
 
-		if _, err := db.Flush(batch); !errors.Is(err, errClosedCorrupt) {
+		if _, _, err := db.Flush(batch); !errors.Is(err, errClosedCorrupt) {
 			t.Errorf("last closed year %q: err = %v, want errClosedCorrupt", stored, err)
 		}
 	}
@@ -425,7 +425,7 @@ func TestYearZeroCloses(t *testing.T) {
 	batch := db.NewBatch(DefaultOptions())
 	batch.Apply(page("h", "/", 200, 1, february.AddDate(0, 1, 0)))
 
-	if _, err := db.Flush(batch); err != nil {
+	if _, _, err := db.Flush(batch); err != nil {
 		t.Errorf("flush after the year 0 closed: %v", err)
 	}
 }
@@ -477,7 +477,7 @@ func TestFlushUniqueFails(t *testing.T) {
 	batch := db.NewBatch(DefaultOptions())
 	batch.Apply(from(ip(0), page("h", "/", 200, 1, base)))
 
-	if _, err := db.Flush(batch); !errors.Is(err, berrors.ErrIncompatibleValue) {
+	if _, _, err := db.Flush(batch); !errors.Is(err, berrors.ErrIncompatibleValue) {
 		t.Fatalf("Flush: err = %v, want ErrIncompatibleValue", err)
 	}
 

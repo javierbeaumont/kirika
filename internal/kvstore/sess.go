@@ -293,7 +293,7 @@ func (newest *newestPages) add(host string, pageTime int64) {
 }
 
 // Ends the visits of a session more than the timeout behind the newest page of its host, or more than abandonedAfter
-// from that of any host, and adds their exits to tallies. Returns how many ended.
+// from that of any host, adding their exits to tallies and their exit days to batch.ended. Returns how many ended.
 func endVisits(clientSession *session, newest newestPages, batch *Batch, tallies map[string]tally) int {
 	timeout := int64(batch.timeout / time.Second)
 	abandoned := int64(abandonedAfter / time.Second)
@@ -302,7 +302,7 @@ func endVisits(clientSession *session, newest newestPages, batch *Batch, tallies
 
 	for _, open := range clientSession.visits {
 		if (hasPage && hostNewest-open.last > timeout) || distance(newest.all, open.last) > abandoned {
-			endVisit(tallies, *clientSession, open, batch.loc)
+			endVisit(tallies, batch.ended, *clientSession, open, batch.zone)
 
 			continue
 		}
@@ -360,8 +360,11 @@ func storeSession(bucket sessionWriter, id []byte, clientSession session) error 
 	return bucket.Put(id, encodeSession(clientSession))
 }
 
-// Adds an ended visit's latest page to the exit pages of its session's host and class, in that page's month in zone.
-func endVisit(tallies map[string]tally, clientSession session, ended visit, zone *time.Location) {
-	month := time.Unix(ended.last, 0).In(zone).Format("200601")
-	addTo(tallies, dimKey(tagExit, clientSession.host, month, ended.exit), clientSession.class, Counts{Visits: 1})
+// Adds an ended visit's latest page, in zone, to the exit pages of its session's host and class in that page's month,
+// and that page's day to changed.
+func endVisit(tallies map[string]tally, changed Changes, clientSession session, ended visit, zone *time.Location) {
+	last := time.Unix(ended.last, 0).In(zone)
+	addTo(tallies, dimKey(tagExit, clientSession.host, last.Format("200601"), ended.exit), clientSession.class,
+		Counts{Visits: 1})
+	changed.add(clientSession.host, last.Format("2006-01-02"))
 }

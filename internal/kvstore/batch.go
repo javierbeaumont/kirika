@@ -82,16 +82,17 @@ func DefaultOptions() Options {
 type Batch struct {
 	clientPages map[int]int // by year
 	cut         string      // "#" and "?", which end a path (RFC 3986, section 3.3), and the query separators
-	d           map[string]tally
+	counted     map[string]tally
+	ended       Changes     // the days of the latest pages of the visits the flush under way ends
 	events      []sessEvent // in log order
 	index       []string    // "/" and an index page name each
-	loc         *time.Location
-	newestPage  time.Time // in the store's zone
+	newestPage  time.Time   // in the store's zone
 	notPage     map[string]bool
 	state       map[string]LogState // by log path
 	timeout     time.Duration
 	uniques     map[sketchID]map[string]bool // the clients of each sketch
 	valid       map[int]bool
+	zone        *time.Location
 }
 
 // Check returns why NewBatch refuses o, if it does: no valid code, which leaves the default view empty; a valid code
@@ -119,34 +120,35 @@ func (o Options) Check() error {
 	return nil
 }
 
-// NewBatch returns an empty batch that counts by the rules of o, in the store's time zone. It panics if o.Check refuses
-// o.
-func (db *DB) NewBatch(o Options) *Batch {
-	if err := o.Check(); err != nil {
+// NewBatch returns an empty batch that counts by the rules of options, in the store's time zone. It panics if
+// options.Check refuses them.
+func (db *DB) NewBatch(options Options) *Batch {
+	if err := options.Check(); err != nil {
 		panic(err.Error())
 	}
 
-	b := &Batch{
+	batch := &Batch{
 		clientPages: map[int]int{},
-		cut:         "#?" + o.QuerySeparators,
-		d:           map[string]tally{},
-		loc:         db.location,
-		notPage:     notPageSet(o.NotPages, o.Pages),
+		cut:         "#?" + options.QuerySeparators,
+		counted:     map[string]tally{},
+		ended:       Changes{},
+		notPage:     notPageSet(options.NotPages, options.Pages),
 		state:       map[string]LogState{},
-		timeout:     o.VisitTimeout,
+		timeout:     options.VisitTimeout,
 		uniques:     map[sketchID]map[string]bool{},
 		valid:       map[int]bool{},
+		zone:        db.location,
 	}
 
-	for _, name := range o.IndexPages {
-		b.index = append(b.index, canonicalURI("/"+name))
+	for _, name := range options.IndexPages {
+		batch.index = append(batch.index, canonicalURI("/"+name))
 	}
 
-	for _, code := range o.ValidCodes {
-		b.valid[code] = true
+	for _, code := range options.ValidCodes {
+		batch.valid[code] = true
 	}
 
-	return b
+	return batch
 }
 
 // Apply counts one event in its class: in its hour, its day and each dimension of hostKey(event.Host). It adds a hit, a
@@ -158,7 +160,7 @@ func (db *DB) NewBatch(o Options) *Batch {
 // robots.txt, else Unknown when the log carries no User-Agent. It panics on a negative size or on a year outside 0-9999
 // in the store's zone.
 func (b *Batch) Apply(event logparse.Event) {
-	localTime := event.Time.In(b.loc)
+	localTime := event.Time.In(b.zone)
 
 	switch year := localTime.Year(); {
 	case event.Size < 0:
@@ -244,8 +246,8 @@ func (b *Batch) group(status int) int {
 	}
 }
 
-func (b *Batch) add(key []byte, cl class, c Counts) {
-	addTo(b.d, key, cl, c)
+func (b *Batch) add(key []byte, trafficClass class, counts Counts) {
+	addTo(b.counted, key, trafficClass, counts)
 }
 
 // Adds c to the counters of class cl under key.
@@ -313,17 +315,20 @@ func clip(s string) string {
 // Flush writes the batch in one transaction and empties it: its counters and sessions add to the stored ones, its
 // clients to the stored sketches, and its log states replace theirs. Its newest page then closes the years before its
 // own but, while it is of January, not the one just before. It returns how many of its pages with a client are of a
-// year closed before the flush: they count in all but the unique visitors. On error nothing is written and the batch is
-// kept.
-func (db *DB) Flush(batch *Batch) (closedYearPages int, err error) {
-	if len(batch.d) == 0 && len(batch.state) == 0 {
-		return 0, nil
+// year closed before the flush: they count in all but the unique visitors. It also returns the days it changed, nil
+// when none: those of the lines it counts and, for each visit it ends, the day of the visit's latest page, whose month
+// counts its exit. On error nothing is written and the batch is kept.
+func (db *DB) Flush(batch *Batch) (closedYearPages int, changed Changes, err error) {
+	if len(batch.counted) == 0 && len(batch.state) == 0 {
+		return 0, nil, nil
 	}
 
 	err = db.file.Update(func(tx *bolt.Tx) error {
+		clear(batch.ended) // what a failed flush ended
+
 		// The visits go to a copy, so a failed flush leaves the batch as it was.
-		tallies := make(map[string]tally, len(batch.d))
-		for key, counters := range batch.d {
+		tallies := make(map[string]tally, len(batch.counted))
+		for key, counters := range batch.counted {
 			tallies[key] = slices.Clone(counters)
 		}
 
@@ -359,17 +364,40 @@ func (db *DB) Flush(batch *Batch) (closedYearPages int, err error) {
 		return closeYears(meta, keys, batch.newestPage, lastClosed)
 	})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 
-	batch.d = map[string]tally{}
+	changed, batch.ended = batch.ended, Changes{}
+	changed.Add(days(batch.counted))
+
+	if len(changed) == 0 {
+		changed = nil
+	}
+
+	batch.counted = map[string]tally{}
 	batch.uniques = map[sketchID]map[string]bool{}
 	batch.events = nil
 	batch.newestPage = time.Time{}
 	batch.state = map[string]LogState{}
 	batch.clientPages = map[int]int{}
 
-	return closedYearPages, nil
+	return closedYearPages, changed, nil
+}
+
+// Returns the days of tallies' day keys, by host.
+func days(tallies map[string]tally) Changes {
+	prefix := string(encKey(tagDay))
+	changed := Changes{}
+
+	for key := range tallies {
+		if rest, ok := strings.CutPrefix(key, prefix); ok {
+			if host, day, ok := splitDay([]byte(rest)); ok {
+				changed.add(host, day)
+			}
+		}
+	}
+
+	return changed
 }
 
 // The gets and puts of a bucket, which a test can fake.

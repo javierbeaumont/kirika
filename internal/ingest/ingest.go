@@ -356,7 +356,7 @@ type scan struct {
 func (r *Reader) flush(progress *scan) error {
 	progress.batch.SetState(r.path, progress.last)
 
-	closedYearPages, err := r.db.Flush(progress.batch)
+	closedYearPages, _, err := r.db.Flush(progress.batch)
 	if err != nil {
 		return err
 	}

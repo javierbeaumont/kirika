@@ -31,17 +31,111 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
-// Applies evs in one batch with the default options and flushes it.
-func flush(t *testing.T, db *DB, evs ...logparse.Event) {
+// Applies events in one batch with the default options, flushes it and returns the days it changed.
+func flush(t *testing.T, db *DB, events ...logparse.Event) Changes {
 	t.Helper()
 
-	b := db.NewBatch(DefaultOptions())
-	for _, ev := range evs {
-		b.Apply(ev)
+	batch := db.NewBatch(DefaultOptions())
+	for _, event := range events {
+		batch.Apply(event)
 	}
 
-	if _, err := db.Flush(b); err != nil {
+	_, changed, err := db.Flush(batch)
+	if err != nil {
 		t.Fatalf("flush: %v", err)
+	}
+
+	return changed
+}
+
+// Returns the YYYY-MM-DD day of when.
+func day(when time.Time) string {
+	return when.Format("2006-01-02")
+}
+
+// A flush changes the days of its lines in the store's zone, by host as the store keeps it; a line that counts nothing
+// changes no day.
+func TestFlushChanged(t *testing.T) {
+	db := openStoreIn(t, "Pacific/Kiritimati") // UTC+14
+
+	got := flush(t, db, page("H.Example", "/", 200, 1, base.Add(-time.Hour)), page("q", "/", 200, 1, at(2, 0)),
+		page("z", "/", 206, 0, at(3, 0)))
+	if want := (Changes{"h.example": {day(base): true}, "q": {day(at(2, 0)): true}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("changed %v, want %v", got, want)
+	}
+}
+
+// A flush that ends a visit changes the day of the visit's latest page too, and leaves that day out of the batch's next
+// flush.
+func TestFlushChangedExit(t *testing.T) {
+	db := openStore(t)
+	latest := at(1, 23).Add(30 * time.Minute)
+	flush(t, db, from(ip(0), page("h", "/", 200, 1, latest)))
+
+	batch := db.NewBatch(DefaultOptions())
+
+	for _, step := range []struct {
+		event logparse.Event
+		want  Changes
+	}{
+		{from(ip(1), page("h", "/", 200, 1, at(2, 1))), Changes{"h": {day(latest): true, day(at(2, 1)): true}}},
+		{page("q", "/", 200, 1, at(5, 0)), Changes{"q": {day(at(5, 0)): true}}},
+	} {
+		batch.Apply(step.event)
+
+		_, got, err := db.Flush(batch)
+		if err != nil {
+			t.Fatalf("flush: %v", err)
+		}
+
+		if !reflect.DeepEqual(got, step.want) {
+			t.Errorf("changed by the flush of %s %v, want %v", step.event.Host, got, step.want)
+		}
+
+		if len(batch.ended) != 0 {
+			t.Errorf("the batch keeps the days its flush of %s ended: %v", step.event.Host, batch.ended)
+		}
+	}
+}
+
+// A flush of log states alone changes no day.
+func TestFlushChangedState(t *testing.T) {
+	db := openStore(t)
+	batch := db.NewBatch(DefaultOptions())
+	batch.SetState("/a.log", LogState{Offset: 1})
+
+	if _, changed, err := db.Flush(batch); changed != nil || err != nil {
+		t.Errorf("Flush of a log state = %v, %v; want nil, nil", changed, err)
+	}
+}
+
+// A flush retried after a failure does not change the day of the latest page of a visit the failed one ended, once a
+// page applied since keeps that visit open.
+func TestFlushChangedRetried(t *testing.T) {
+	db := openStore(t)
+	latest := at(1, 23).Add(30 * time.Minute)
+	flush(t, db, from(ip(0), page("h", "/", 200, 1, latest)))
+
+	dayKey := timeKey(tagDay, "h", at(2, 0).Format("20060102"))
+	putRaw(t, db, bktAgg, dayKey, []byte{0})
+
+	batch := db.NewBatch(DefaultOptions())
+	batch.Apply(from(ip(1), page("h", "/", 200, 1, at(2, 1))))
+
+	if _, changed, err := db.Flush(batch); !errors.Is(err, errBadValue) || changed != nil {
+		t.Fatalf("Flush = %v, %v; want nil, errBadValue", changed, err)
+	}
+
+	batch.Apply(from(ip(0), page("h", "/", 200, 1, at(2, 0).Add(20*time.Minute))))
+	putRaw(t, db, bktAgg, dayKey, encodeTally(tally{{0, Counts{}}}))
+
+	_, got, err := db.Flush(batch)
+	if err != nil {
+		t.Fatalf("Flush after the repair: %v", err)
+	}
+
+	if want := (Changes{"h": {day(at(2, 0)): true}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("changed %v, want %v", got, want)
 	}
 }
 
@@ -69,29 +163,29 @@ func TestFlushBandwidthCapped(t *testing.T) {
 // two flushes makes one visit.
 func TestFlushAdds(t *testing.T) {
 	db := openStore(t)
-	ev := from(ip(0), page("h", "/", 200, 3, base))
+	event := from(ip(0), page("h", "/", 200, 3, base))
 
-	b := db.NewBatch(DefaultOptions())
-	b.Apply(ev)
-	b.SetState("/a.log", LogState{Offset: 1})
+	batch := db.NewBatch(DefaultOptions())
+	batch.Apply(event)
+	batch.SetState("/a.log", LogState{Offset: 1})
 
 	for range 2 {
-		if _, err := db.Flush(b); err != nil {
+		if _, _, err := db.Flush(batch); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 
-		if len(b.d) != 0 || len(b.uniques) != 0 || len(b.events) != 0 || len(b.state) != 0 {
+		if len(batch.counted) != 0 || len(batch.uniques) != 0 || len(batch.events) != 0 || len(batch.state) != 0 {
 			t.Fatalf("the batch keeps %d counters, clients of %d sketches, %d pages and %d log states after a flush",
-				len(b.d), len(b.uniques), len(b.events), len(b.state))
+				len(batch.counted), len(batch.uniques), len(batch.events), len(batch.state))
 		}
 
-		if !b.newestPage.IsZero() || len(b.clientPages) != 0 {
-			t.Fatalf("the batch keeps its newest page %v and the pages of %d years after a flush", b.newestPage,
-				len(b.clientPages))
+		if !batch.newestPage.IsZero() || len(batch.clientPages) != 0 {
+			t.Fatalf("the batch keeps its newest page %v and the pages of %d years after a flush", batch.newestPage,
+				len(batch.clientPages))
 		}
 	}
 
-	flush(t, db, ev)
+	flush(t, db, event)
 
 	if got, want := totals(t, db, "h", "2000", Filter{}), withVisits(pageCounts(2, 6), 1); got != want {
 		t.Errorf("Totals = %+v, want %+v", got, want)
@@ -126,18 +220,19 @@ func batchOnBad(db *DB) *Batch {
 	return batch
 }
 
-// A flush onto a corrupt stored value fails, tells no page of a closed year, and writes nothing of the batch: no
-// counter, client or log state.
+// A flush onto a corrupt stored value fails, tells no page of a closed year and no change, and writes nothing of the
+// batch: no counter, client or log state.
 func TestFlushCorrupt(t *testing.T) {
 	db := corruptStore(t)
 
-	closedYearPages, err := db.Flush(batchOnBad(db))
+	closedYearPages, changed, err := db.Flush(batchOnBad(db))
 	if !errors.Is(err, errBadValue) {
 		t.Fatalf("Flush: err = %v, want errBadValue", err)
 	}
 
-	if closedYearPages != 0 {
-		t.Errorf("the failed flush tells %d pages of a closed year, want 0", closedYearPages)
+	if closedYearPages != 0 || changed != nil {
+		t.Errorf("the failed flush tells %d pages of a closed year and changes %v, want 0 and nil", closedYearPages,
+			changed)
 	}
 
 	if got := totals(t, db, "good", "2000", Filter{}); got != (Counts{}) {
@@ -159,7 +254,7 @@ func TestFlushAfterRepair(t *testing.T) {
 	db := corruptStore(t)
 	batch := batchOnBad(db)
 
-	if _, err := db.Flush(batch); !errors.Is(err, errBadValue) {
+	if _, _, err := db.Flush(batch); !errors.Is(err, errBadValue) {
 		t.Fatalf("Flush: err = %v, want errBadValue", err)
 	}
 
@@ -167,7 +262,7 @@ func TestFlushAfterRepair(t *testing.T) {
 	putRaw(t, db, bktAgg, timeKey(tagDay, "bad", base.Format("20060102")), repaired)
 	putRaw(t, db, bktAgg, dimKey(tagURL, "bad", base.Format("200601"), "/"), repaired)
 
-	if _, err := db.Flush(batch); err != nil {
+	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatalf("Flush after the repair: %v", err)
 	}
 

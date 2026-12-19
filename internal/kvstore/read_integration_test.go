@@ -26,7 +26,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Returns every host with data, as Hosts lists them.
@@ -269,7 +268,6 @@ func TestHostList(t *testing.T) {
 		page("zz", "/", 200, 1, early),
 	)
 
-	day := func(when time.Time) string { return when.Format("2006-01-02") }
 	want := []Host{{"aaa", day(base), day(late)}, {"zz", day(early), day(base)}}
 
 	if got, err := hosts(db); err != nil || !reflect.DeepEqual(got, want) {
