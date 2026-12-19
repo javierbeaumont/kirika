@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/javierbeaumont/kirika/internal/ingest"
@@ -40,15 +41,18 @@ type step struct {
 	result ingest.Result
 }
 
-// A reader that gives its steps in turn and ends the run after the last one.
+// A reader that gives its steps in turn, noting when it reads each, and ends the run after the last one.
 type script struct {
 	cancel context.CancelFunc
 	reads  int
 	steps  []step
+	times  []time.Time
 }
 
 func (s *script) Read(context.Context) (ingest.Result, error) {
 	current := s.steps[s.reads]
+
+	s.times = append(s.times, time.Now())
 
 	s.reads++
 	if s.reads == len(s.steps) {
@@ -58,25 +62,31 @@ func (s *script) Read(context.Context) (ingest.Result, error) {
 	return current.result, current.err
 }
 
-// Follows steps every interval, failing the test unless it reads each, and returns what it logged, from debug level up,
-// and how many times it called onChange.
+// Follows steps every interval in a synctest bubble, failing the test unless it reads each, and returns what it logged,
+// from debug level up, and how many times it called onChange.
 func follow(t *testing.T, interval time.Duration, steps ...step) (logged string, changes int) {
 	t.Helper()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var reads int
 
-	var buf bytes.Buffer
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 
-	s := &script{cancel: cancel, steps: steps}
-	Run(ctx, s, interval, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		func() { changes++ })
+		var logs bytes.Buffer
 
-	if s.reads != len(steps) {
-		t.Errorf("%d reads, want %d", s.reads, len(steps))
+		reader := &script{cancel: cancel, steps: steps}
+		Run(ctx, reader, interval, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			func() { changes++ })
+
+		logged, reads = logs.String(), reader.reads
+	})
+
+	if reads != len(steps) {
+		t.Errorf("%d reads, want %d", reads, len(steps))
 	}
 
-	return buf.String(), changes
+	return logged, changes
 }
 
 // Unless told otherwise, kirika reads a followed log every 2 seconds.
@@ -89,7 +99,7 @@ func TestDefaultInterval(t *testing.T) {
 // onChange follows each read that counted a line, failed or not, and no other: a failed read keeps the chunks it
 // flushed.
 func TestRunChanges(t *testing.T) {
-	_, changes := follow(t, time.Nanosecond,
+	_, changes := follow(t, DefaultInterval,
 		step{result: ingest.Result{Counted: 1}},
 		step{result: ingest.Result{Blank: 1, Dropped: 1}},
 		step{},
@@ -104,34 +114,58 @@ func TestRunChanges(t *testing.T) {
 	}
 }
 
-// The first read comes at once.
-func TestRunNow(t *testing.T) {
-	done := make(chan struct{})
+// The first read comes at once, and each next one an interval later.
+func TestRunEvery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 
-	go func() {
-		follow(t, time.Hour, step{result: ingest.Result{Counted: 1}})
-		close(done)
-	}()
+		start := time.Now()
+		reader := &script{cancel: cancel, steps: []step{{}, {}, {}}}
+		Run(ctx, reader, DefaultInterval, nil, nil)
 
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("no read within a second of the start")
-	}
+		if len(reader.times) != 3 {
+			t.Fatalf("%d reads, want 3", len(reader.times))
+		}
+
+		for i, read := range reader.times {
+			if after := read.Sub(start); after != time.Duration(i)*DefaultInterval {
+				t.Errorf("read %d %v after the start, want %v", i+1, after, time.Duration(i)*DefaultInterval)
+			}
+		}
+	})
 }
 
 // A run whose context has ended reads nothing, and a nil onChange is never called.
 func TestRunEnded(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
 
-	Run(ctx, &script{}, time.Nanosecond, slog.New(slog.DiscardHandler), nil)
+		Run(ctx, &script{}, DefaultInterval, slog.New(slog.DiscardHandler), nil)
 
-	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
 
-	Run(ctx, &script{cancel: cancel, steps: []step{{result: ingest.Result{Counted: 1}}}}, time.Nanosecond,
-		slog.New(slog.DiscardHandler), nil)
+		Run(ctx, &script{cancel: cancel, steps: []step{{result: ingest.Result{Counted: 1}}}}, DefaultInterval,
+			slog.New(slog.DiscardHandler), nil)
+	})
+}
+
+// When its context ends during a read, Run returns without waiting for the next.
+func TestRunEndsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		start := time.Now()
+
+		Run(ctx, &script{cancel: cancel, steps: []step{{}}}, DefaultInterval, nil, nil)
+
+		if after := time.Since(start); after != 0 {
+			t.Errorf("Run returned %v after its context ended, want at once", after)
+		}
+	})
 }
 
 // A reader whose read lasts until its context ends.
@@ -146,36 +180,40 @@ func (s stuck) Read(ctx context.Context) (ingest.Result, error) {
 
 // When the end of the context stops a read under way, the run returns at once, without a log or a call to onChange.
 func TestRunStopped(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	s, done := stuck{started: make(chan struct{})}, make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		reader, done := stuck{started: make(chan struct{})}, make(chan struct{})
 
-	var buf bytes.Buffer
+		var logs bytes.Buffer
 
-	go func() {
-		Run(ctx, s, time.Hour, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			func() { t.Error("onChange called after a stopped read") })
-		close(done)
-	}()
+		go func() {
+			Run(ctx, reader, DefaultInterval,
+				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+				func() { t.Error("onChange called after a stopped read") })
+			close(done)
+		}()
 
-	<-s.started
-	cancel()
+		<-reader.started
+		cancel()
+		synctest.Wait()
 
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Run still running a second after its context ended")
-	}
+		select {
+		case <-done:
+		default:
+			t.Fatal("Run still running after its context ended")
+		}
 
-	if buf.Len() > 0 {
-		t.Errorf("Run logged a stopped read:\n%s", buf.String())
-	}
+		if logs.Len() > 0 {
+			t.Errorf("Run logged a stopped read:\n%s", logs.String())
+		}
+	})
 }
 
 // A failed read is logged once until its error changes or a read succeeds again, which is told; its counts are logged
 // as any read's.
 func TestRunErrors(t *testing.T) {
 	gone, bad := errors.New("log gone"), errors.New("format bad")
-	logged, _ := follow(t, time.Nanosecond,
+	logged, _ := follow(t, DefaultInterval,
 		step{err: gone}, step{err: gone}, step{err: bad, result: ingest.Result{Counted: 4, Malformed: 1}}, step{},
 		step{}, step{err: gone})
 
@@ -195,7 +233,7 @@ func TestRunErrors(t *testing.T) {
 // A read with an unreadable line or a page with a client of a closed year logs its counts as a warning, about the
 // unreadable lines when it has both; any other that took lines, at debug level; and one that took none, nothing.
 func TestRunReport(t *testing.T) {
-	logged, _ := follow(t, time.Nanosecond,
+	logged, _ := follow(t, DefaultInterval,
 		step{result: ingest.Result{Counted: 3, Malformed: 1}},
 		step{result: ingest.Result{Binary: 1}},
 		step{result: ingest.Result{TooLong: 1}},
@@ -228,17 +266,19 @@ func TestRunReport(t *testing.T) {
 
 // A run with a nil logger reads as any other, through reads it would log at each level.
 func TestRunNilLog(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 
-	reader := &script{cancel: cancel, steps: []step{
-		{err: errors.New("gone")}, {result: ingest.Result{Malformed: 1}}, {result: ingest.Result{Counted: 1}},
-	}}
-	Run(ctx, reader, time.Nanosecond, nil, nil)
+		reader := &script{cancel: cancel, steps: []step{
+			{err: errors.New("gone")}, {result: ingest.Result{Malformed: 1}}, {result: ingest.Result{Counted: 1}},
+		}}
+		Run(ctx, reader, DefaultInterval, nil, nil)
 
-	if reader.reads != 3 {
-		t.Errorf("%d reads, want 3", reader.reads)
-	}
+		if reader.reads != 3 {
+			t.Errorf("%d reads, want 3", reader.reads)
+		}
+	})
 }
 
 // Run panics on an interval that is not positive, naming it.

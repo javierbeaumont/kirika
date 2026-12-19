@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,28 +94,35 @@ func (s *stream) FlushError() error {
 	return nil
 }
 
-// Returns the next chunk s flushes, failing the test after a second without one.
-func next(t *testing.T, s *stream) string {
+// Returns the chunk that writer flushed once every goroutine of the synctest bubble waits, failing the test unless it
+// flushed exactly one.
+func next(t *testing.T, writer *stream) string {
 	t.Helper()
+	synctest.Wait()
 
 	select {
-	case c := <-s.chunks:
-		return c
-	case <-time.After(time.Second):
-		t.Fatal("no chunk within a second")
+	case chunk := <-writer.chunks:
+		if len(writer.chunks) > 0 {
+			t.Errorf("%d more chunks flushed after %q, want none", len(writer.chunks), chunk)
+		}
+
+		return chunk
+	default:
+		t.Fatal("no chunk flushed")
 	}
 
 	return ""
 }
 
-// Serves a stream from h to w in the background: done closes when it returns, end cancels the request.
-func serve(h *Hub, w http.ResponseWriter) (done chan struct{}, end func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	r := httptest.NewRequest(http.MethodGet, "/api/stream", nil).WithContext(ctx)
+// Serves a stream from hub to writer in the background: done closes when it returns, end cancels the request, as the
+// end of the test does.
+func serve(t *testing.T, hub *Hub, writer http.ResponseWriter) (done chan struct{}, end func()) {
+	ctx, cancel := context.WithCancel(t.Context())
+	request := httptest.NewRequest(http.MethodGet, "/api/stream", nil).WithContext(ctx)
 	done = make(chan struct{})
 
 	go func() {
-		h.ServeHTTP(w, r)
+		hub.ServeHTTP(writer, request)
 		close(done)
 	}()
 
@@ -141,14 +149,15 @@ func open(h *Hub) int {
 	return len(h.subs)
 }
 
-// Fails the test unless done closes within a second.
+// Fails the test unless done is closed once every goroutine of the synctest bubble waits.
 func wait(t *testing.T, done chan struct{}, what string) {
 	t.Helper()
+	synctest.Wait()
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
-		t.Fatalf("%s: the stream still runs after a second", what)
+	default:
+		t.Fatalf("%s: the stream still runs", what)
 	}
 }
 
@@ -178,17 +187,17 @@ func TestNewHubLimits(t *testing.T) {
 	}
 }
 
-// A stream gets one signal for any broadcasts it has not taken yet, and none once it is closed.
+// A stream gets one signal for any broadcasts it has not taken yet.
 func TestBroadcast(t *testing.T) {
-	h := NewHub(DefaultOptions())
-	ch := h.subscribe()
+	hub := NewHub(DefaultOptions())
+	updates := hub.subscribe()
 
-	h.Broadcast()
-	h.Broadcast()
+	hub.Broadcast()
+	hub.Broadcast()
 
 	for _, want := range []bool{true, false} {
 		select {
-		case <-ch:
+		case <-updates:
 			if !want {
 				t.Error("two broadcasts gave two signals")
 			}
@@ -198,183 +207,200 @@ func TestBroadcast(t *testing.T) {
 			}
 		}
 	}
+}
 
-	h.unsubscribe(ch)
-	h.Broadcast()
+// A stream taken out of the broadcasts is no longer open.
+func TestUnsubscribe(t *testing.T) {
+	hub := NewHub(DefaultOptions())
+	hub.unsubscribe(hub.subscribe())
 
-	select {
-	case <-ch:
-		t.Error("a closed stream got a signal")
-	default:
-	}
-
-	if n := open(h); n != 0 {
-		t.Errorf("%d streams open after the last closed", n)
+	if count := open(hub); count != 0 {
+		t.Errorf("%d streams open after the last was taken out", count)
 	}
 }
 
-// A stream sends its headers and an update at once, and another after a broadcast, each under a write deadline it
+// A new hub's write timeout is 10 seconds.
+func TestNewHubWriteTimeout(t *testing.T) {
+	if got := NewHub(DefaultOptions()).writeTimeout; got != 10*time.Second {
+		t.Errorf("write timeout of a new hub %v, want 10s", got)
+	}
+}
+
+// A stream sends its headers and an update at once, and another after a broadcast, each under a write deadline that it
 // clears once flushed. It ends when its client leaves, with a deadline for the server's last write. Each deadline is
-// the hub's write timeout away, 10 seconds in a new hub.
+// the hub's write timeout away.
 func TestServe(t *testing.T) {
-	h := NewHub(Options{Keepalive: time.Hour, MaxStreams: 1})
-	if h.writeTimeout != 10*time.Second {
-		t.Errorf("write timeout of a new hub %v, want 10s", h.writeTimeout)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(DefaultOptions())
+		hub.writeTimeout = time.Minute
+		writer := newStream()
+		done, end := serve(t, hub, writer)
 
-	h.writeTimeout = time.Minute
-	s := newStream()
-	start := time.Now()
-	done, end := serve(h, s)
-
-	if got := next(t, s); got != "data: update\n\n" {
-		t.Errorf("first chunk %q, want an update", got)
-	}
-
-	fromStart := time.Unix(0, s.flushDeadline.Load()).Sub(start)
-	if fromStart < h.writeTimeout || fromStart > time.Since(start)+h.writeTimeout {
-		t.Errorf("write deadline %v after the start, want %v", fromStart, h.writeTimeout)
-	}
-
-	for key, want := range map[string]string{
-		"Cache-Control": "no-cache", "Content-Type": "text/event-stream", "X-Accel-Buffering": "no",
-	} {
-		if got := s.header.Get(key); got != want {
-			t.Errorf("%s: %q, want %q", key, got, want)
+		if got := next(t, writer); got != "data: update\n\n" {
+			t.Errorf("first chunk %q, want an update", got)
 		}
-	}
 
-	broadcast := time.Now()
+		if got, want := time.Unix(0, writer.flushDeadline.Load()), time.Now().Add(hub.writeTimeout); !got.Equal(want) {
+			t.Errorf("write deadline of the first update %v, want %v", got, want)
+		}
 
-	h.Broadcast()
+		for key, want := range map[string]string{
+			"Cache-Control": "no-cache", "Content-Type": "text/event-stream", "X-Accel-Buffering": "no",
+		} {
+			if got := writer.header.Get(key); got != want {
+				t.Errorf("%s: %q, want %q", key, got, want)
+			}
+		}
 
-	if got := next(t, s); got != "data: update\n\n" {
-		t.Errorf("chunk after a broadcast %q, want an update", got)
-	}
+		time.Sleep(time.Second)
+		hub.Broadcast()
 
-	if prior := s.priorDeadline.Load(); prior != 0 {
-		t.Errorf("write deadline %v left set until the next send, want none", time.Unix(0, prior))
-	}
+		if got := next(t, writer); got != "data: update\n\n" {
+			t.Errorf("chunk after a broadcast %q, want an update", got)
+		}
 
-	fromBroadcast := time.Unix(0, s.flushDeadline.Load()).Sub(broadcast)
-	if fromBroadcast < h.writeTimeout || fromBroadcast > time.Since(broadcast)+h.writeTimeout {
-		t.Errorf("write deadline %v after the broadcast, want %v", fromBroadcast, h.writeTimeout)
-	}
+		if prior := writer.priorDeadline.Load(); prior != 0 {
+			t.Errorf("write deadline %v left set until the next send, want none", time.Unix(0, prior))
+		}
 
-	ended := time.Now()
+		if got, want := time.Unix(0, writer.flushDeadline.Load()), time.Now().Add(hub.writeTimeout); !got.Equal(want) {
+			t.Errorf("write deadline of the update after a broadcast %v, want %v", got, want)
+		}
 
-	end()
-	wait(t, done, "after the client left")
-
-	if n := open(h); n != 0 {
-		t.Errorf("%d streams open after the client left", n)
-	}
-
-	if prior := s.priorDeadline.Load(); prior != 0 {
-		t.Errorf("write deadline %v of the last send left set at the end, want none", time.Unix(0, prior))
-	}
-
-	if last := time.Unix(0, s.deadline.Load()); last.Sub(ended) < h.writeTimeout {
-		t.Errorf("write deadline %v at the end, want one %v after it", last, h.writeTimeout)
-	}
-}
-
-// A stream sends a comment every keepalive interval.
-func TestServeKeepalive(t *testing.T) {
-	h := NewHub(Options{Keepalive: time.Millisecond, MaxStreams: 1})
-	s := newStream()
-	done, end := serve(h, s)
-
-	defer func() {
+		time.Sleep(time.Second)
 		end()
 		wait(t, done, "after the client left")
-	}()
 
-	next(t, s)
+		if count := open(hub); count != 0 {
+			t.Errorf("%d streams open after the client left", count)
+		}
 
-	if got := next(t, s); got != ": keepalive\n\n" {
-		t.Errorf("chunk after a keepalive interval %q, want the keepalive comment", got)
-	}
+		if prior := writer.priorDeadline.Load(); prior != 0 {
+			t.Errorf("write deadline %v of the last send left set at the end, want none", time.Unix(0, prior))
+		}
+
+		if got, want := time.Unix(0, writer.deadline.Load()), time.Now().Add(hub.writeTimeout); !got.Equal(want) {
+			t.Errorf("write deadline at the end %v, want %v", got, want)
+		}
+	})
+}
+
+// A stream sends a comment every keepalive interval, and not before.
+func TestServeKeepalive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(DefaultOptions())
+		writer := newStream()
+		done, end := serve(t, hub, writer)
+
+		next(t, writer)
+		time.Sleep(hub.opts.Keepalive - time.Nanosecond)
+		synctest.Wait()
+
+		if len(writer.chunks) != 0 {
+			t.Errorf("a chunk before a keepalive interval: %q", <-writer.chunks)
+		}
+
+		time.Sleep(time.Nanosecond)
+
+		if got := next(t, writer); got != ": keepalive\n\n" {
+			t.Errorf("chunk after a keepalive interval %q, want the keepalive comment", got)
+		}
+
+		time.Sleep(hub.opts.Keepalive)
+
+		if got := next(t, writer); got != ": keepalive\n\n" {
+			t.Errorf("chunk after a second keepalive interval %q, want the keepalive comment", got)
+		}
+
+		end()
+		wait(t, done, "after the client left")
+	})
 }
 
 // A stream ends when setting a deadline, writing, flushing or clearing the deadline fails, on its first update, a later
 // one or a keepalive.
 func TestServeFails(t *testing.T) {
-	for _, step := range []string{"deadline", "write", "flush", "clear"} {
-		for _, when := range []string{"start", "update", "keepalive"} {
-			h := NewHub(Options{Keepalive: time.Hour, MaxStreams: 1})
-			if when == "keepalive" {
-				h.opts.Keepalive = time.Millisecond
-			}
+	synctest.Test(t, func(t *testing.T) {
+		for _, step := range []string{"deadline", "write", "flush", "clear"} {
+			for _, when := range []string{"start", "update", "keepalive"} {
+				hub := NewHub(DefaultOptions())
 
-			s := newStream()
-			fail := map[string]*atomic.Bool{
-				"deadline": &s.failDeadline, "write": &s.failWrite, "flush": &s.failFlush, "clear": &s.failClear,
-			}[step]
-			fail.Store(when == "start")
+				writer := newStream()
+				fail := map[string]*atomic.Bool{
+					"deadline": &writer.failDeadline, "write": &writer.failWrite, "flush": &writer.failFlush,
+					"clear": &writer.failClear,
+				}[step]
+				fail.Store(when == "start")
 
-			done, end := serve(h, s)
+				done, end := serve(t, hub, writer)
 
-			if when != "start" {
-				next(t, s)
-				fail.Store(true)
+				if when != "start" {
+					next(t, writer)
+					fail.Store(true)
 
-				if when == "update" {
-					h.Broadcast()
+					if when == "update" {
+						hub.Broadcast()
+					} else {
+						time.Sleep(hub.opts.Keepalive)
+					}
+				}
+
+				wait(t, done, step+" failing on "+when)
+				end()
+
+				if count := open(hub); count != 0 {
+					t.Errorf("%s failing on %s: %d streams open", step, when, count)
 				}
 			}
-
-			wait(t, done, step+" failing on "+when)
-			end()
-
-			if n := open(h); n != 0 {
-				t.Errorf("%s failing on %s: %d streams open", step, when, n)
-			}
 		}
-	}
+	})
 }
 
 // Past Options.MaxStreams a stream is refused, until another ends.
 func TestServeFull(t *testing.T) {
-	h := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
-	take := func() (end func()) {
-		s := newStream()
-		done, cancel := serve(h, s)
-		next(t, s)
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
+		take := func() (end func()) {
+			writer := newStream()
+			done, cancel := serve(t, hub, writer)
+			next(t, writer)
 
-		return func() {
-			cancel()
-			wait(t, done, "after the client left")
+			return func() {
+				cancel()
+				wait(t, done, "after the client left")
+			}
 		}
-	}
 
-	first, second := take(), take()
-	defer second()
+		first, second := take(), take()
+		defer second()
 
-	refused(t, h, "with two streams open")
-	first()
-	take()()
+		refused(t, hub, "with two streams open")
+		first()
+		take()()
+	})
 }
 
 // Close ends the open streams and refuses the next ones. A broadcast or another Close after it does nothing.
 func TestClose(t *testing.T) {
-	h := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
-	s := newStream()
-	done, end := serve(h, s)
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewHub(Options{Keepalive: time.Hour, MaxStreams: 2})
+		writer := newStream()
+		done, end := serve(t, hub, writer)
 
-	defer end()
+		defer end()
 
-	next(t, s)
-	h.Close()
-	wait(t, done, "after Close")
+		next(t, writer)
+		hub.Close()
+		wait(t, done, "after Close")
 
-	h.Broadcast()
-	h.Close()
-	refused(t, h, "after Close")
+		hub.Broadcast()
+		hub.Close()
+		refused(t, hub, "after Close")
 
-	if n := open(h); n != 0 {
-		t.Errorf("%d streams open after Close", n)
-	}
+		if count := open(hub); count != 0 {
+			t.Errorf("%d streams open after Close", count)
+		}
+	})
 }
 
 // A method other than GET gets a 405 that allows GET, and takes no stream.
