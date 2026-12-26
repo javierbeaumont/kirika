@@ -1,0 +1,72 @@
+// kirika: private analytics from HTTP access logs
+//
+// Copyright (C) 2026 Javier Beaumont <noreply@javier.beaumont.eus>
+//
+// This file is part of kirika.
+//
+// kirika is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// kirika is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with kirika. If not, see <https://www.gnu.org/licenses/>.
+
+package query
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/javierbeaumont/kirika/internal/kvstore"
+)
+
+// ErrUnknownHost is the error of a host the store has no data of.
+var ErrUnknownHost = errors.New("query: unknown host")
+
+// Store is what HostView reads of a store.
+type Store interface {
+	Hosts() ([]kvstore.Host, error)
+}
+
+// View is the host, the period and the filter of a report.
+type View struct {
+	Filter Filter `json:"filter"`
+	Host   string `json:"host"`
+	Period Period `json:"period"`
+}
+
+// HostView returns the view of host over period under filter. The host is matched in any case, as the store keeps it in
+// lowercase; one the store has no data of is ErrUnknownHost.
+func HostView(store Store, host string, period Period, filter Filter) (View, error) {
+	hosts, err := store.Hosts()
+	if err != nil {
+		return View{}, err
+	}
+
+	name := lowercase(host)
+	if !slices.ContainsFunc(hosts, func(known kvstore.Host) bool { return known.Name == name }) {
+		return View{}, fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
+	}
+
+	return View{Filter: filter, Host: name, Period: period}, nil
+}
+
+// Returns host with A to Z alone in lowercase, as Unicode rules would match some other letters, such as U+0130, to the
+// ASCII ones of a stored host.
+func lowercase(host string) string {
+	return strings.Map(func(letter rune) rune {
+		if 'A' <= letter && letter <= 'Z' {
+			return letter + 'a' - 'A'
+		}
+
+		return letter
+	}, host)
+}

@@ -17,7 +17,8 @@
 // You should have received a copy of the GNU General Public License
 // along with kirika. If not, see <https://www.gnu.org/licenses/>.
 
-// Package query holds what a request for a report names and the shape of its answer.
+// Package query holds what a request for a report names and the shape of its answer, and checks the host it names
+// against a store.
 package query
 
 import (
