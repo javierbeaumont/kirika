@@ -21,3 +21,7 @@ indent_style = tab
 # Log lines as the servers write them.
 [internal/logparse/testdata/*]
 max_line_length = off
+
+# Generated: its line length is not ours.
+[uv.lock]
+max_line_length = off

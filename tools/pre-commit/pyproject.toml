@@ -1,0 +1,15 @@
+[project]
+name = "kirika-hooks"
+version = "0"
+requires-python = ">=3.13"
+dependencies = ["pre-commit"]
+
+# Never installed: it only pins uv's version.
+[dependency-groups]
+uv = ["uv"]
+
+[tool.uv]
+# What a build installs is not locked.
+no-build = true
+package = false
+required-version = ">=0.13.5"
