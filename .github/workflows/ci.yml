@@ -51,6 +51,10 @@ jobs:
         with:
           python-version: '3.x'
 
+      - name: Install pre-commit
+        id: pre-commit
+        run: python -m pip install pre-commit
+
       - name: Log in to Docker Hub
         env:
           DOCKERHUB_PULL_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
@@ -59,9 +63,6 @@ jobs:
           if [ -n "$DOCKERHUB_PULL_TOKEN" ]; then
             echo "$DOCKERHUB_PULL_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
           fi
-
-      - name: Install pre-commit
-        run: python -m pip install pre-commit
 
       - name: Cache the hooks' environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -72,7 +73,9 @@ jobs:
       - name: Run the hooks
         run: pre-commit run --all-files --color=always --show-diff-on-failure
 
+      # A leak is reported even after a failed step.
       - name: Scan the history for secrets
+        if: ${{ !cancelled() && steps.pre-commit.outcome == 'success' }}
         run: pre-commit run --hook-stage manual gitleaks-history --all-files
 
   test:
