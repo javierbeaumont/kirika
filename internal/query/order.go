@@ -1,0 +1,98 @@
+// kirika: private analytics from HTTP access logs
+//
+// Copyright (C) 2026 Javier Beaumont <noreply@javier.beaumont.eus>
+//
+// This file is part of kirika.
+//
+// kirika is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// kirika is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with kirika. If not, see <https://www.gnu.org/licenses/>.
+
+package query
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// ErrUnknownList is the error of a list that is none of the paged ones.
+var ErrUnknownList = errors.New("query: unknown list")
+
+// Column is what orders a list: the key of its rows or one of their counters.
+type Column string
+
+// Columns.
+const (
+	Bandwidth Column = "bandwidth"
+	Entries   Column = "entries"
+	Exits     Column = "exits"
+	Hits      Column = "hits"
+	Key       Column = "key"
+	Pages     Column = "pages"
+	Visits    Column = "visits"
+)
+
+// Direction is the way a column orders a list.
+type Direction string
+
+// Directions.
+const (
+	Ascending  Direction = "asc"
+	Descending Direction = "desc"
+)
+
+// Order is the column that orders a list and its direction.
+type Order struct {
+	Column    Column    `json:"sort"`
+	Direction Direction `json:"dir"`
+}
+
+// The columns a request can order each paged list by.
+var listColumns = map[string][]Column{
+	"hosts":     {Bandwidth, Hits, Key, Pages, Visits},
+	"referrers": {Bandwidth, Hits, Key, Pages},
+	"urls":      {Bandwidth, Entries, Exits, Hits, Key, Pages},
+}
+
+// ParseOrder returns the order of a paged list that sort and dir name: one of the list's columns, and asc or desc. ""
+// names pages as the column, and as the direction asc for the key and desc for a counter. Any other list is
+// ErrUnknownList.
+func ParseOrder(list, sort, dir string) (Order, error) {
+	columns, ok := listColumns[list]
+	if !ok {
+		return Order{}, fmt.Errorf("%w: %s", ErrUnknownList, echoed(list))
+	}
+
+	order := Order{Column: Pages, Direction: Descending}
+
+	switch {
+	case sort == "":
+	case slices.Contains(columns, Column(sort)):
+		order.Column = Column(sort)
+	default:
+		return Order{}, fmt.Errorf("%w: sort %s, want one of %v", ErrBadParameter, echoed(sort), columns)
+	}
+
+	switch Direction(dir) {
+	case "":
+		if order.Column == Key {
+			order.Direction = Ascending
+		}
+	case Ascending, Descending:
+		order.Direction = Direction(dir)
+	default:
+		return Order{}, fmt.Errorf("%w: dir %s, want %s or %s", ErrBadParameter, echoed(dir), Ascending, Descending)
+	}
+
+	return order, nil
+}

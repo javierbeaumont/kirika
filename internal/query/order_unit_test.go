@@ -1,0 +1,139 @@
+// kirika: private analytics from HTTP access logs
+//
+// Copyright (C) 2026 Javier Beaumont <noreply@javier.beaumont.eus>
+//
+// This file is part of kirika.
+//
+// kirika is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// kirika is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with kirika. If not, see <https://www.gnu.org/licenses/>.
+
+//go:build unit
+
+package query
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The names of the columns that order each paged list.
+var columnNames = map[string][]string{
+	"hosts":     {"bandwidth", "hits", "key", "pages", "visits"},
+	"referrers": {"bandwidth", "hits", "key", "pages"},
+	"urls":      {"bandwidth", "entries", "exits", "hits", "key", "pages"},
+}
+
+// ParseOrder reads each column of a list in each direction. For no name it takes pages as the column, and as the
+// direction asc for the key and desc for a counter.
+func TestParseOrder(t *testing.T) {
+	for list, columns := range columnNames {
+		for dir, direction := range map[string]Direction{"": "desc", "asc": "asc", "desc": "desc"} {
+			want := Order{"pages", direction}
+
+			if got, err := ParseOrder(list, "", dir); err != nil || got != want {
+				t.Errorf("ParseOrder(%q, \"\", %q) = %v, %v, want %v", list, dir, got, err, want)
+			}
+		}
+
+		for _, sort := range columns {
+			suited := Direction("desc")
+			if sort == "key" {
+				suited = "asc"
+			}
+
+			for dir, direction := range map[string]Direction{"": suited, "asc": "asc", "desc": "desc"} {
+				want := Order{Column(sort), direction}
+
+				if got, err := ParseOrder(list, sort, dir); err != nil || got != want {
+					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want %v", list, sort, dir, got, err, want)
+				}
+			}
+		}
+	}
+}
+
+// ParseOrder refuses a column that is not the list's, any other list's included, and a direction other than asc or
+// desc, with or without the other parameter, and says what the parameter can be; with both refused, it names the
+// column.
+func TestParseOrderRefuses(t *testing.T) {
+	for list, columns := range map[string]string{
+		"hosts":     "[bandwidth hits key pages visits]",
+		"referrers": "[bandwidth hits key pages]",
+		"urls":      "[bandwidth entries exits hits key pages]",
+	} {
+		for _, sort := range []string{
+			"x", "Hits", " ", "bandwidth ", "entries", "exits", "visits", strings.Repeat("hits", 9),
+		} {
+			if slices.Contains(columnNames[list], sort) {
+				continue
+			}
+
+			want := "query: bad parameter: sort " + echoed(sort) + ", want one of " + columns
+
+			for _, dir := range []string{"", "asc"} {
+				got, err := ParseOrder(list, sort, dir)
+				if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
+					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, sort, dir, got, err,
+						want)
+				}
+			}
+		}
+
+		for _, dir := range []string{"x", "ASC", "descending", " ", "asc ", strings.Repeat("desc", 9)} {
+			want := "query: bad parameter: dir " + echoed(dir) + ", want asc or desc"
+
+			for _, sort := range []string{"", "key"} {
+				got, err := ParseOrder(list, sort, dir)
+				if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
+					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, sort, dir, got, err,
+						want)
+				}
+			}
+		}
+
+		want := "query: bad parameter: sort \"x\", want one of " + columns
+
+		got, err := ParseOrder(list, "x", "y")
+		if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
+			t.Errorf("ParseOrder(%q, \"x\", \"y\") = %v, %v, want the zero order, %s", list, got, err, want)
+		}
+	}
+}
+
+// ParseOrder tells a list that is none of the paged ones from a bad parameter, whatever the other parameters are.
+func TestParseOrderUnknownList(t *testing.T) {
+	for _, list := range []string{"", "x", "URLs", "urls ", "clients", "status", strings.Repeat("urls", 9)} {
+		want := "query: unknown list: " + echoed(list)
+
+		for _, named := range [][2]string{{"", ""}, {"x", "y"}, {"hits", "asc"}} {
+			got, err := ParseOrder(list, named[0], named[1])
+			if !errors.Is(err, ErrUnknownList) || err.Error() != want || got != (Order{}) {
+				t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, named[0], named[1], got, err,
+					want)
+			}
+		}
+	}
+}
+
+// An order in JSON is an object of its column as sort and its direction as dir.
+func TestOrderJSON(t *testing.T) {
+	order := Order{Pages, Descending}
+
+	got, err := json.Marshal(order)
+	if want := `{"sort":"pages","dir":"desc"}`; err != nil || string(got) != want {
+		t.Errorf("JSON of %+v is %s, %v, want %s", order, got, err, want)
+	}
+}
