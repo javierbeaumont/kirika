@@ -269,13 +269,26 @@ func dimKey(tag, host, ym, value string) []byte {
 	return append(encKey(tag, host, ym), value...)
 }
 
+// Lowercase returns name with only A to Z lowercased. strings.ToLower would merge different names: it turns U+0130 into
+// "i", and any byte that is not UTF-8 into U+FFFD.
+func Lowercase(name string) string {
+	lower := []byte(name)
+	for place, letter := range lower {
+		if 'A' <= letter && letter <= 'Z' {
+			lower[place] = letter + 'a' - 'A'
+		}
+	}
+
+	return string(lower)
+}
+
 // Returns a host as every key holds it: lowercase and clipped, or when empty "(none)", which no valid host can be.
 func hostKey(host string) string {
 	if host == "" {
 		return "(none)"
 	}
 
-	return clip(strings.ToLower(host))
+	return clip(Lowercase(host))
 }
 
 // Returns a client in one form: an IP in canonical text, a mapped IPv4 address as IPv4, and anything else in lowercase.
@@ -284,7 +297,7 @@ func clientKey(client string) string {
 		return addr.Unmap().String()
 	}
 
-	return strings.ToLower(client)
+	return Lowercase(client)
 }
 
 // Cuts s to at most maxValueLen bytes without splitting a character or an escape: a cut inside a character moves back

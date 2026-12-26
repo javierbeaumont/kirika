@@ -121,17 +121,18 @@ func TestApplyUniqueClasses(t *testing.T) {
 
 // An IP address is keyed in its canonical text, a mapped IPv4 address as IPv4, and anything else in lowercase.
 func TestClientKey(t *testing.T) {
-	for in, want := range map[string]string{
+	for client, want := range map[string]string{
 		"192.0.2.1":            "192.0.2.1",
 		"::ffff:192.0.2.1":     "192.0.2.1",
 		"2001:DB8::1":          "2001:db8::1",
 		"2001:db8:0:0:0:0:0:1": "2001:db8::1",
 		"fe80::1%eth0":         "fe80::1%eth0",
 		"Client.Example":       "client.example",
+		"CL\u0130ENT.example":  "cl\u0130ent.example",
 		"192.0.2.1:80":         "192.0.2.1:80",
 	} {
-		if got := clientKey(in); got != want {
-			t.Errorf("clientKey(%q) = %q, want %q", in, got, want)
+		if got := clientKey(client); got != want {
+			t.Errorf("clientKey(%q) = %q, want %q", client, got, want)
 		}
 	}
 }

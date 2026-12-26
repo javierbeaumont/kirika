@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
@@ -51,22 +50,10 @@ func HostView(store Store, host string, period Period, filter Filter) (View, err
 		return View{}, err
 	}
 
-	name := lowercase(host)
+	name := kvstore.Lowercase(host)
 	if !slices.ContainsFunc(hosts, func(known kvstore.Host) bool { return known.Name == name }) {
 		return View{}, fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
 	}
 
 	return View{Filter: filter, Host: name, Period: period}, nil
-}
-
-// Returns host with A to Z alone in lowercase, as Unicode rules would match some other letters, such as U+0130, to the
-// ASCII ones of a stored host.
-func lowercase(host string) string {
-	return strings.Map(func(letter rune) rune {
-		if 'A' <= letter && letter <= 'Z' {
-			return letter + 'a' - 'A'
-		}
-
-		return letter
-	}, host)
 }

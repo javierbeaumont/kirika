@@ -724,6 +724,28 @@ func TestClip(t *testing.T) {
 	}
 }
 
+// Lowercase changes A to Z alone: a to z, the characters beside both ranges, U+0130 and a byte that is not UTF-8 stay.
+func TestLowercase(t *testing.T) {
+	const name, want = "@AZ[`az{\u0130\xff", "@az[`az{\u0130\xff"
+
+	if got := Lowercase(name); got != want {
+		t.Errorf("Lowercase(%q) = %q, want %q", name, got, want)
+	}
+}
+
+// A host is keyed in lowercase, and no host as "(none)".
+func TestHostKey(t *testing.T) {
+	for _, tc := range []struct{ host, want string }{
+		{"", "(none)"},
+		{"Example.COM", "example.com"},
+		{"S\u0130TE.example", "s\u0130te.example"},
+	} {
+		if got := hostKey(tc.host); got != tc.want {
+			t.Errorf("hostKey(%q) = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
+
 // Apply clips a host, a path and a referrer.
 func TestApplyClips(t *testing.T) {
 	host := strings.Repeat("h", 2*maxValueLen)

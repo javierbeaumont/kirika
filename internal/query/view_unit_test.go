@@ -110,12 +110,3 @@ func TestViewJSON(t *testing.T) {
 		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)
 	}
 }
-
-// Lowercase changes A to Z alone: the ASCII characters next to A to Z and to a to z stay, and so does U+0130.
-func TestLowercase(t *testing.T) {
-	const host, want = "@AZ[`az{\u0130", "@az[`az{\u0130"
-
-	if got := lowercase(host); got != want {
-		t.Errorf("lowercase(%q) = %q, want %q", host, got, want)
-	}
-}
