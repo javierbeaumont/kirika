@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,13 @@ type storeRead struct {
 	method, host, period string
 	filter               kvstore.Filter
 	step                 kvstore.Step
+	dimension            kvstore.Dimension
+}
+
+// A value of a dimension with its counters.
+type valueCounts struct {
+	value  string
+	counts kvstore.Counts
 }
 
 // A store that answers with fixed values, keeps each read it is asked for and fails the one numbered failing, from 1.
@@ -55,6 +63,7 @@ type fixedStore struct {
 	hours   []kvstore.TimePoint
 	totals  map[string]kvstore.Counts // by period
 	unique  map[string]uint64         // by period
+	values  map[kvstore.Dimension][]valueCounts
 }
 
 func (s *fixedStore) ask(asked storeRead) error {
@@ -62,6 +71,23 @@ func (s *fixedStore) ask(asked storeRead) error {
 
 	if len(s.asked) == s.failing {
 		return errStore
+	}
+
+	return nil
+}
+
+func (s *fixedStore) Breakdown(
+	host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
+	dimensions ...kvstore.Dimension,
+) error {
+	for _, dimension := range dimensions {
+		for _, one := range s.values[dimension] {
+			yield(one.value, []kvstore.Counts{one.counts})
+		}
+
+		if err := s.ask(storeRead{"Breakdown", host, period, filter, 0, dimension}); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -81,16 +107,16 @@ func (s *fixedStore) Series(
 ) ([]kvstore.TimePoint, error) {
 	points := map[kvstore.Step][]kvstore.TimePoint{kvstore.Days: s.days, kvstore.Hours: s.hours}[step]
 
-	return points, s.ask(storeRead{"Series", host, period, filter, step})
+	return points, s.ask(storeRead{"Series", host, period, filter, step, 0})
 }
 
 func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error) {
-	return s.totals[period], s.ask(storeRead{"Totals", host, period, filter, 0})
+	return s.totals[period], s.ask(storeRead{"Totals", host, period, filter, 0, 0})
 }
 
 // Unique refuses a day, as a store does.
 func (s *fixedStore) Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error) {
-	err := s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0})
+	err := s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0, 0})
 	if len(period) == len(dayLayout) {
 		return 0, errors.New("unique visitors of a day")
 	}
@@ -219,10 +245,60 @@ func TestHostViewSeries(t *testing.T) {
 	}
 }
 
+// The view of a year or a month has the clients and the status codes of its period, with a row for the lines with no
+// status. A day's has neither.
+func TestHostViewLists(t *testing.T) {
+	filter := Filter{Audience: kvstore.AllAudiences, Status: kvstore.AllStatuses}
+	reads := []storeRead{}
+
+	for _, dimension := range []kvstore.Dimension{kvstore.ClientKinds, kvstore.StatusCodes} {
+		reads = append(reads, storeRead{
+			method: "Breakdown", host: site, filter: kvstore.Filter(filter), dimension: dimension,
+		})
+	}
+
+	for period, text := range map[Period]string{yearOf(base): "2000", monthOf(base): "2000-01"} {
+		store := &fixedStore{
+			hosts: []string{site}, totals: map[string]kvstore.Counts{text: {Hits: 3}},
+			values: map[kvstore.Dimension][]valueCounts{
+				kvstore.ClientKinds: {{"bot", kvstore.Counts{Hits: 3}}},
+				kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 2}}},
+			},
+		}
+
+		view, err := HostView(store, site, period, filter, lastHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, want := keysAndHits(view.Clients), "bot 3"; got != want {
+			t.Errorf("the clients over %s are %s, want %s", text, got, want)
+		}
+
+		if got, want := keysAndHits(view.Status), " 1, 200 2"; got != want {
+			t.Errorf("the status codes over %s are %s, want %s", text, got, want)
+		}
+
+		for _, read := range reads {
+			read.period = text
+			if !slices.Contains(store.asked, read) {
+				t.Errorf("the view over %s asked %+v, want %+v among them", text, store.asked, read)
+			}
+		}
+	}
+
+	view, err := HostView(&fixedStore{hosts: []string{site}}, site, dayOf(base), filter, lastHour)
+	if err != nil || view.Clients != nil || view.Status != nil {
+		t.Errorf("the view of a day has the clients %+v and the status codes %+v, %v, want neither", view.Clients,
+			view.Status, err)
+	}
+}
+
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
 	for place, read := range []string{
-		"hosts", "totals", "unique visitors", "hours", "days", "month's totals", "month's unique visitors",
+		"hosts", "totals", "unique visitors", "hours", "clients", "days", "status codes", "month's totals",
+		"month's unique visitors",
 	} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site}}
 
@@ -233,13 +309,17 @@ func TestHostViewFails(t *testing.T) {
 	}
 }
 
-// A view in JSON holds its host, period, filter, series and totals by name, and null for a series or an hour left out.
+// A view in JSON holds each of its parts by name, and null for a list, a series or an hour left out.
 func TestViewJSON(t *testing.T) {
-	view := View{Host: site, Period: monthOf(base), Totals: TimeCounters{UniqueVisitors: new(int64(1))}}
+	view := View{
+		Host: site, Period: monthOf(base), Status: &List{RowCount: 2},
+		Totals: TimeCounters{UniqueVisitors: new(int64(1))},
+	}
 
-	want := `{"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
-		`"hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"months":null,"period":"2000-01",` +
+	want := `{"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
+		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
+		`"months":null,"period":"2000-01","status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
+		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},` +
 		`"totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1}}`
 
 	if got, err := json.Marshal(view); err != nil || string(got) != want {

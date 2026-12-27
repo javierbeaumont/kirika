@@ -23,8 +23,22 @@ package query
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
+
+// Returns the key and the hits of each row of list, in order.
+func keysAndHits(list *List) string {
+	rows := make([]string, len(list.Rows))
+	for place, row := range list.Rows {
+		rows[place] = fmt.Sprint(row.Key, " ", row.Hits)
+	}
+
+	return strings.Join(rows, ", ")
+}
 
 // A list in JSON holds its order and its page beside its rows, null for a counter that does not apply and "" for the
 // key of a row that has none.
@@ -58,5 +72,128 @@ func TestListMarshalJSONNoRows(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Errorf("JSON of a list with rows %#v is %s, %v, want %s", list.Rows, got, err, want)
 		}
+	}
+}
+
+// The clients come by hits, the most first, and ties by kind. Their total is the sum of their counters, and neither it
+// nor a row has visits.
+func TestClients(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.ClientKinds: {
+		{"mobile", kvstore.Counts{HitBandwidth: 100, Hits: 2, Pages: 2, Visits: 9}},
+		{"desktop", kvstore.Counts{HitBandwidth: 10, Hits: 5, Pages: 3, Visits: 9}},
+		{"bot", kvstore.Counts{HitBandwidth: 1, Hits: 2, Pages: 1, Visits: 9}},
+	}}}
+
+	list, err := clients(store, site, monthOf(base), Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"sort":"hits","dir":"desc","limit":3,"offset":0,"row_count":3,"rows":[` +
+		`{"key":"desktop","bandwidth":10,"hits":5,"pages":3,"visits":null,"entries":null,"exits":null},` +
+		`{"key":"bot","bandwidth":1,"hits":2,"pages":1,"visits":null,"entries":null,"exits":null},` +
+		`{"key":"mobile","bandwidth":100,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}],` +
+		`"total":{"bandwidth":111,"hits":9,"pages":6,"visits":null,"entries":null,"exits":null}}`
+
+	if got, err := json.Marshal(list); err != nil || string(got) != want {
+		t.Errorf("the clients are %s, %v, want %s", got, err, want)
+	}
+}
+
+// The status codes come in order, after a row with no key for the hits of the totals that no code has, if any. Its
+// bandwidth is never negative, and a difference of only bytes, as capped counters give, is no row.
+func TestStatusCodes(t *testing.T) {
+	codes := []valueCounts{
+		{"200", kvstore.Counts{HitBandwidth: 10, Hits: 2, PageBandwidth: 5, Pages: 1}},
+		{"404", kvstore.Counts{HitBandwidth: 20, Hits: 3}},
+	}
+
+	const (
+		codeRows = `{"key":"200","bandwidth":10,"hits":2,"pages":1,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"404","bandwidth":20,"hits":3,"pages":0,"visits":null,"entries":null,"exits":null}`
+		head = `{"sort":"key","dir":"asc","limit":%d,"offset":0,"row_count":%[1]d,"rows":[%s],` +
+			`"total":{"bandwidth":%d,"hits":%d,"pages":%d,"visits":null,"entries":null,"exits":null}}`
+		noKey = `{"key":"","bandwidth":%d,"hits":%d,"pages":%d,"visits":null,"entries":null,"exits":null}`
+	)
+
+	for _, tc := range []struct {
+		codes  []valueCounts
+		totals kvstore.Counts
+		want   string
+	}{
+		{
+			codes,
+			kvstore.Counts{HitBandwidth: 30, Hits: 5, PageBandwidth: 5, Pages: 1, Visits: 1},
+			fmt.Sprintf(head, 2, codeRows, 30, 5, 1),
+		},
+		{
+			codes,
+			kvstore.Counts{HitBandwidth: 37, Hits: 9, PageBandwidth: 8, Pages: 3, Visits: 1},
+			fmt.Sprintf(head, 3, fmt.Sprintf(noKey, 7, 4, 2)+","+codeRows, 37, 9, 3),
+		},
+		{
+			codes,
+			kvstore.Counts{HitBandwidth: 31, Hits: 5, PageBandwidth: 5, Pages: 1},
+			fmt.Sprintf(head, 2, codeRows, 31, 5, 1),
+		},
+		{
+			codes,
+			kvstore.Counts{HitBandwidth: 29, Hits: 6, PageBandwidth: 5, Pages: 1},
+			fmt.Sprintf(head, 3, fmt.Sprintf(noKey, 0, 1, 0)+","+codeRows, 29, 6, 1),
+		},
+		{nil, kvstore.Counts{Hits: 4}, fmt.Sprintf(head, 1, fmt.Sprintf(noKey, 0, 4, 0), 0, 4, 0)},
+		{nil, kvstore.Counts{}, fmt.Sprintf(head, 0, "", 0, 0, 0)},
+	} {
+		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.StatusCodes: tc.codes}}
+
+		list, err := statusCodes(store, site, monthOf(base), Filter{}, tc.totals)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := json.Marshal(list); err != nil || string(got) != tc.want {
+			t.Errorf("the status codes of the totals %+v are %s, %v, want %s", tc.totals, got, err, tc.want)
+		}
+	}
+}
+
+// Files have no pages in a row or in the total.
+func TestStatusCodesOfFiles(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{
+		kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 1}}},
+	}}
+
+	list, err := statusCodes(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, kvstore.Counts{Hits: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for place, counters := range []ListCounters{list.Rows[0].ListCounters, list.Rows[1].ListCounters, list.Total} {
+		if want := (ListCounters{Hits: []int64{1, 1, 2}[place]}); counters != want {
+			t.Errorf("counters %d of the status codes of files are %+v, want %+v", place, counters, want)
+		}
+	}
+}
+
+// A failed read of the clients gives its error and no list.
+func TestClientsFails(t *testing.T) {
+	store := &fixedStore{failing: 1, values: map[kvstore.Dimension][]valueCounts{
+		kvstore.ClientKinds: {{"bot", kvstore.Counts{Hits: 1}}},
+	}}
+
+	if got, err := clients(store, site, monthOf(base), Filter{}); err != errStore || got != nil {
+		t.Errorf("clients whose read fails = %+v, %v, want only %v", got, err, errStore)
+	}
+}
+
+// A failed read of the status codes gives its error and no list.
+func TestStatusCodesFails(t *testing.T) {
+	store := &fixedStore{failing: 1, values: map[kvstore.Dimension][]valueCounts{
+		kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 1}}},
+	}}
+
+	got, err := statusCodes(store, site, monthOf(base), Filter{}, kvstore.Counts{})
+	if err != errStore || got != nil {
+		t.Errorf("status codes whose read fails = %+v, %v, want only %v", got, err, errStore)
 	}
 }

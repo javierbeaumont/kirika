@@ -137,3 +137,33 @@ func TestOrderJSON(t *testing.T) {
 		t.Errorf("JSON of %+v is %s, %v, want %s", order, got, err, want)
 	}
 }
+
+// Rows compare by the first order that tells them apart, each in its direction, and are equal when none does.
+func TestCompareRows(t *testing.T) {
+	row := func(key string, hits int64) Row {
+		return Row{Key: key, Hits: hits}
+	}
+
+	byHits, byKey := Order{Hits, Descending}, Order{Key, Ascending}
+
+	for _, tc := range []struct {
+		left, right Row
+		orders      []Order
+		want        int
+	}{
+		{row("a", 1), row("b", 2), []Order{byKey}, -1},
+		{row("a", 1), row("b", 2), []Order{byHits, byKey}, 1},
+		{row("a", 2), row("b", 2), []Order{byHits, byKey}, -1},
+		{row("a", 1), row("b", 2), []Order{{Hits, Ascending}, byKey}, -1},
+		{row("a", 2), row("b", 2), []Order{{Hits, Ascending}, {Key, Descending}}, 1},
+		{row("a", 2), row("b", 2), []Order{byHits}, 0},
+		{row("a", 2), row("a", 2), []Order{byHits, byKey}, 0},
+		{row("", 1), row("200", 1), []Order{byKey}, -1},
+	} {
+		got, back := compareRows(tc.left, tc.right, tc.orders), compareRows(tc.right, tc.left, tc.orders)
+		if got != tc.want || back != -tc.want {
+			t.Errorf("compareRows(%s %d, %s %d) by %v = %d and %d the other way, want %d and %d", tc.left.Key,
+				tc.left.Hits, tc.right.Key, tc.right.Hits, tc.orders, got, back, tc.want, -tc.want)
+		}
+	}
+}

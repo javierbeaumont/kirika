@@ -20,9 +20,11 @@
 package query
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ErrUnknownList is the error of a list that is none of the paged ones.
@@ -64,6 +66,12 @@ var listColumns = map[string][]Column{
 	"urls":      {Bandwidth, Entries, Exits, Hits, Key, Pages},
 }
 
+// The default orders of each list that comes whole, each breaking the ties of the one before.
+var defaultOrders = map[string][]Order{
+	"clients": {{Hits, Descending}, {Key, Ascending}},
+	"status":  {{Key, Ascending}},
+}
+
 // ParseOrder returns the order of a paged list that sort and dir name: one of the list's columns, and asc or desc. ""
 // names pages as the column, and as the direction asc for the key and desc for a counter. Any other list is
 // ErrUnknownList.
@@ -95,4 +103,24 @@ func ParseOrder(list, sort, dir string) (Order, error) {
 	}
 
 	return order, nil
+}
+
+// Compares two rows by the first of orders, each by hits or by key, that tells them apart.
+func compareRows(left, right Row, orders []Order) int {
+	for _, order := range orders {
+		compared := strings.Compare(left.Key, right.Key)
+		if order.Column == Hits {
+			compared = cmp.Compare(left.Hits, right.Hits)
+		}
+
+		if order.Direction == Descending {
+			compared = -compared
+		}
+
+		if compared != 0 {
+			return compared
+		}
+	}
+
+	return 0
 }

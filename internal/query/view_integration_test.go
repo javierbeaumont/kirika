@@ -23,6 +23,7 @@ package query
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"testing"
 	"time"
@@ -31,32 +32,43 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
-// A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
-// counts a page in its totals, hour, day and month, and leaves out what is still to come.
-func TestViewOfStore(t *testing.T) {
+// Returns a store with one flush of events.
+func storeOf(t *testing.T, events ...logparse.Event) *kvstore.DB {
+	t.Helper()
+
 	db, err := kvstore.Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer func() {
+	t.Cleanup(func() {
 		if err := db.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
-
-	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour)
+	})
 
 	batch := db.NewBatch(kvstore.DefaultOptions())
-	batch.Apply(logparse.Event{
-		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200, Time: now,
-	})
+	for _, event := range events {
+		batch.Apply(event)
+	}
 
 	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatal(err)
 	}
 
-	err = db.View(func(snapshot *kvstore.Snapshot) error {
+	return db
+}
+
+// A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
+// counts a page in its totals, hour, day and month, and leaves out what is still to come.
+func TestViewOfStore(t *testing.T) {
+	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour)
+
+	db := storeOf(t, logparse.Event{
+		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200, Time: now,
+	})
+
+	err := db.View(func(snapshot *kvstore.Snapshot) error {
 		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{}, MomentOf(now, db.Location()))
 		if err != nil {
 			return err
@@ -89,5 +101,61 @@ func TestViewOfStore(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The clients and the status codes of a view of a store add up to its totals under each status filter: a line with no
+// status is an error with a row of its own.
+func TestListsOfStore(t *testing.T) {
+	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	var events []logparse.Event
+	for _, status := range []int{404, 200, 0, 200} {
+		events = append(events, logparse.Event{
+			ClientIP: "192.0.2.1", Host: "example.com", Path: "/", Size: 3, Status: status, Time: now,
+		})
+	}
+
+	db := storeOf(t, events...)
+
+	for _, tc := range []struct {
+		filter          Filter
+		clients, status map[string]int64 // the hits of each key
+	}{
+		{Filter{}, map[string]int64{"unknown": 2}, map[string]int64{"200": 2}},
+		{
+			Filter{Status: kvstore.AllStatuses},
+			map[string]int64{"unknown": 4},
+			map[string]int64{"": 1, "200": 2, "404": 1},
+		},
+		{Filter{Status: kvstore.Errors}, map[string]int64{"unknown": 2}, map[string]int64{"": 1, "404": 1}},
+	} {
+		err := db.View(func(snapshot *kvstore.Snapshot) error {
+			view, err := HostView(snapshot, "example.com", Period{Year: 2000}, tc.filter, MomentOf(now, db.Location()))
+			if err != nil {
+				return err
+			}
+
+			for _, list := range []struct {
+				name string
+				got  *List
+				want map[string]int64
+			}{{"clients", view.Clients, tc.clients}, {"status codes", view.Status, tc.status}} {
+				hits := map[string]int64{}
+				for _, row := range list.got.Rows {
+					hits[row.Key] = row.Hits
+				}
+
+				if !maps.Equal(hits, list.want) || list.got.Total.Hits != view.Totals.Hits {
+					t.Errorf("the hits of the %s under %+v are %v of %d, want %v of the %d of the totals", list.name,
+						tc.filter, hits, list.got.Total.Hits, list.want, view.Totals.Hits)
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
