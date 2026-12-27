@@ -42,10 +42,10 @@ type Store interface {
 	Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error)
 }
 
-// View is the host, the period and the filter of a report, its totals, each hour of the day added up over the days of
-// the period, each day of a year or a month, each month of a year, and the lists of a year or a month: the kinds of
-// client and the status codes, whole, and the first rows of the referrers and the URLs. What a period does not have is
-// nil. A month, a day or an hour still to come is nil unless it counts something.
+// View is the host, the period and the filter of a report, its totals and their ratios, each hour of the day added up
+// over the days of the period, each day of a year or a month, each month of a year, and the lists of a year or a month:
+// the kinds of client and the status codes, whole, and the first rows of the referrers and the URLs. What a period does
+// not have is nil. A month, a day or an hour still to come is nil unless it counts something.
 type View struct {
 	Clients   *List             `json:"clients"`
 	Days      []*TimeCounters   `json:"days"`
@@ -54,6 +54,7 @@ type View struct {
 	Hours     [24]*TimeCounters `json:"hours"`
 	Months    []*TimeCounters   `json:"months"`
 	Period    Period            `json:"period"`
+	Ratios    Ratios            `json:"ratios"`
 	Referrers *List             `json:"referrers"`
 	Status    *List             `json:"status"`
 	Totals    TimeCounters      `json:"totals"`
@@ -84,6 +85,8 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 	if view.Totals, err = periodCounters(store, name, period, filter, totals); err != nil {
 		return View{}, err
 	}
+
+	view.Ratios = filter.ratios(view.Totals)
 
 	if view.Hours, err = hours(store, name, period, filter, moment); err != nil {
 		return View{}, err

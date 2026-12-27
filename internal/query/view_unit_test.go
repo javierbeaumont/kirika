@@ -163,8 +163,8 @@ func TestHostViewRefusesRows(t *testing.T) {
 	}
 }
 
-// HostView matches the host in any case, and its view holds the period and the filter it is given and their totals,
-// with the unique visitors of a year or a month of anything but files.
+// HostView matches the host in any case, and its view holds the period and the filter it is given and their totals and
+// ratios. Only a year or a month of anything but files has unique visitors.
 func TestHostView(t *testing.T) {
 	const (
 		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5,"unique_visitors":null}`
@@ -172,6 +172,13 @@ func TestHostView(t *testing.T) {
 		files    = `{"bandwidth":1,"hits":2,"pages":null,"visits":null,"unique_visitors":null}`
 		noVisits = `{"bandwidth":1,"hits":2,"pages":4,"visits":null,"unique_visitors":6}`
 		zeros    = `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":0}`
+
+		dayRatios = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8,` +
+			`"visits_per_unique_visitor":null}`
+		noRatios = `{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
+			`"visits_per_unique_visitor":null}`
+		ratios = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8,` +
+			`"visits_per_unique_visitor":0.83}`
 	)
 
 	allPages := Filter{Audience: kvstore.AllAudiences, Kind: kvstore.PageKind, Status: kvstore.AllStatuses}
@@ -185,12 +192,14 @@ func TestHostView(t *testing.T) {
 		counts     kvstore.Counts
 		unique     uint64
 		want       string
+		ratios     string
 	}{
-		{yearOf(base), "2000", allPages, counts, 6, every},
-		{yearOf(base), "2000", Filter{}, kvstore.Counts{}, 0, zeros},
-		{monthOf(base), "2000-01", botErrors, counts, 6, noVisits},
-		{monthOf(base), "2000-01", Filter{Kind: kvstore.FileKind}, counts, 6, files},
-		{dayOf(base), "2000-01-01", Filter{}, counts, 6, day},
+		{yearOf(base), "2000", allPages, counts, 6, every, noRatios},
+		{yearOf(base), "2000", Filter{}, counts, 6, every, ratios},
+		{yearOf(base), "2000", Filter{}, kvstore.Counts{}, 0, zeros, noRatios},
+		{monthOf(base), "2000-01", botErrors, counts, 6, noVisits, noRatios},
+		{monthOf(base), "2000-01", Filter{Kind: kvstore.FileKind}, counts, 6, files, noRatios},
+		{dayOf(base), "2000-01-01", Filter{}, counts, 6, day, dayRatios},
 	} {
 		store := &fixedStore{
 			hosts: []string{"example.org", site}, totals: map[string]kvstore.Counts{tc.periodText: tc.counts},
@@ -205,6 +214,10 @@ func TestHostView(t *testing.T) {
 
 		if text, err := json.Marshal(got.Totals); err != nil || string(text) != tc.want {
 			t.Errorf("totals over %s under %+v are %s, %v, want %s", tc.periodText, tc.filter, text, err, tc.want)
+		}
+
+		if text, err := json.Marshal(got.Ratios); err != nil || string(text) != tc.ratios {
+			t.Errorf("ratios over %s under %+v are %s, %v, want %s", tc.periodText, tc.filter, text, err, tc.ratios)
 		}
 	}
 }
@@ -346,7 +359,9 @@ func TestViewJSON(t *testing.T) {
 
 	want := `{"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
 		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"months":null,"period":"2000-01","referrers":null,` +
+		`"months":null,"period":"2000-01",` +
+		`"ratios":{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
+		`"visits_per_unique_visitor":null},"referrers":null,` +
 		`"status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
 		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},` +
 		`"totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1},"urls":null}`
