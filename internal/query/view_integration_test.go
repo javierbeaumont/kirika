@@ -32,7 +32,7 @@ import (
 )
 
 // A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
-// and counts a page in its totals and its hour.
+// counts a page in its totals and its hour, and leaves out the hours still to come.
 func TestViewOfStore(t *testing.T) {
 	db, err := kvstore.Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
 	if err != nil {
@@ -45,10 +45,11 @@ func TestViewOfStore(t *testing.T) {
 		}
 	}()
 
+	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour)
+
 	batch := db.NewBatch(kvstore.DefaultOptions())
 	batch.Apply(logparse.Event{
-		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200,
-		Time: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour),
+		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200, Time: now,
 	})
 
 	if _, _, err := db.Flush(batch); err != nil {
@@ -56,7 +57,7 @@ func TestViewOfStore(t *testing.T) {
 	}
 
 	err = db.View(func(snapshot *kvstore.Snapshot) error {
-		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{})
+		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{}, MomentOf(now, db.Location()))
 		if err != nil {
 			return err
 		}
@@ -67,12 +68,13 @@ func TestViewOfStore(t *testing.T) {
 
 		for _, tc := range []struct {
 			name string
-			got  TimeCounters
+			got  *TimeCounters
 			want string
 		}{
 			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
 			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
-			{"the totals", view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
+			{"the hour 18", view.Hours[18], "null"},
+			{"the totals", &view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 		} {
 			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {
 				t.Errorf("%s of the view: %s, %v, want %s", tc.name, got, err, tc.want)

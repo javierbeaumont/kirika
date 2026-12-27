@@ -36,7 +36,7 @@ func hourPoint(after time.Duration, counts kvstore.Counts) kvstore.TimePoint {
 	return kvstore.TimePoint{At: base.Add(after).Format("2006010215"), Counts: counts}
 }
 
-// hours adds up each hour of the day over the days of the period, with zeros for an hour with nothing, and has no
+// hours adds up each hour of the day over the days of the period, with zeros for a past hour with nothing, and has no
 // unique visitors.
 func TestHours(t *testing.T) {
 	store := &fixedStore{hours: []kvstore.TimePoint{
@@ -47,7 +47,7 @@ func TestHours(t *testing.T) {
 	}}
 	filter := Filter{Audience: kvstore.Bots, Status: kvstore.Errors}
 
-	got, err := hours(store, site, monthOf(base), filter)
+	got, err := hours(store, site, monthOf(base), filter, lastHour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +75,34 @@ func TestHours(t *testing.T) {
 	}
 }
 
+// hours leaves out an hour still to come, unless it counts something, and none of a period that began before today.
+func TestHoursToCome(t *testing.T) {
+	store := &fixedStore{hours: []kvstore.TimePoint{hourPoint(15*time.Hour, kvstore.Counts{Hits: 1})}}
+	tomorrow := base.AddDate(0, 0, 1)
+
+	for _, tc := range []struct {
+		today  time.Time
+		period Period
+		last   int
+	}{
+		{base, dayOf(base), 10},
+		{tomorrow, dayOf(base), 23},
+		{tomorrow, dayOf(tomorrow), 10},
+	} {
+		got, err := hours(store, site, tc.period, Filter{}, Moment{Hour: 10, Today: dayOf(tc.today)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for hour, counters := range got {
+			if want := hour <= tc.last || hour == 15; (counters != nil) != want {
+				t.Errorf("the hour %d of %v read at 10 on %v is %+v, want it there: %t", hour, tc.period,
+					dayOf(tc.today), counters, want)
+			}
+		}
+	}
+}
+
 // hours refuses a point that is no hour.
 func TestHoursBadPoint(t *testing.T) {
 	for _, tc := range []struct{ point, want string }{
@@ -86,8 +114,8 @@ func TestHoursBadPoint(t *testing.T) {
 	} {
 		store := &fixedStore{hours: []kvstore.TimePoint{{At: "2000010100"}, {At: tc.point}}}
 
-		got, err := hours(store, site, dayOf(base), Filter{})
-		if !errors.Is(err, errBadPoint) || err.Error() != tc.want || got != ([24]TimeCounters{}) {
+		got, err := hours(store, site, dayOf(base), Filter{}, lastHour)
+		if !errors.Is(err, errBadPoint) || err.Error() != tc.want || got != ([24]*TimeCounters{}) {
 			t.Errorf("hours with the point %q = %+v, %v, want only %s", tc.point, got, err, tc.want)
 		}
 	}

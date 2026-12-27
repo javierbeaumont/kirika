@@ -32,11 +32,12 @@ const hourLayout = "2006010215"
 
 var errBadPoint = errors.New("query: bad time point")
 
-// Returns the counters of each hour of the day of host under filter, added up over the days of period.
-func hours(store Store, host string, period Period, filter Filter) ([24]TimeCounters, error) {
+// Returns the counters of each hour of the day of host under filter, added up over the days of period. An hour still to
+// come at moment is nil unless it counts something.
+func hours(store Store, host string, period Period, filter Filter, moment Moment) ([24]*TimeCounters, error) {
 	points, err := store.Series(host, kvstore.Hours, period.String(), kvstore.Filter(filter))
 	if err != nil {
-		return [24]TimeCounters{}, err
+		return [24]*TimeCounters{}, err
 	}
 
 	var sums [24]kvstore.Counts
@@ -44,15 +45,18 @@ func hours(store Store, host string, period Period, filter Filter) ([24]TimeCoun
 	for _, point := range points {
 		date, err := time.Parse(hourLayout, point.At)
 		if err != nil || len(point.At) != len(hourLayout) { // Parse takes an hour of one digit too
-			return [24]TimeCounters{}, fmt.Errorf("%w: %q, want YYYYMMDDHH", errBadPoint, point.At)
+			return [24]*TimeCounters{}, fmt.Errorf("%w: %q, want YYYYMMDDHH", errBadPoint, point.At)
 		}
 
 		sums[date.Hour()].Add(point.Counts)
 	}
 
-	var counters [24]TimeCounters
+	var counters [24]*TimeCounters
+
 	for hour, sum := range sums {
-		counters[hour].Counters = filter.counters(sum)
+		if sum != (kvstore.Counts{}) || !moment.before(period, hour) {
+			counters[hour] = &TimeCounters{Counters: filter.counters(sum)}
+		}
 	}
 
 	return counters, nil

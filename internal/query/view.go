@@ -39,19 +39,19 @@ type Store interface {
 }
 
 // View is the host, the period and the filter of a report, its totals, and each hour of the day added up over the days
-// of the period.
+// of the period. An hour still to come is nil unless it counts something.
 type View struct {
-	Filter Filter           `json:"filter"`
-	Host   string           `json:"host"`
-	Hours  [24]TimeCounters `json:"hours"`
-	Period Period           `json:"period"`
-	Totals TimeCounters     `json:"totals"`
+	Filter Filter            `json:"filter"`
+	Host   string            `json:"host"`
+	Hours  [24]*TimeCounters `json:"hours"`
+	Period Period            `json:"period"`
+	Totals TimeCounters      `json:"totals"`
 }
 
-// HostView returns the view of host over period under filter. The host is matched in any case, as the store keeps it in
-// lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in every counter that
-// applies.
-func HostView(store Store, host string, period Period, filter Filter) (View, error) {
+// HostView returns the view of host over period under filter, as read at moment. The host is matched in any case, as
+// the store keeps it in lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in
+// every counter that applies, except in the hours still to come.
+func HostView(store Store, host string, period Period, filter Filter, moment Moment) (View, error) {
 	hosts, err := store.Hosts()
 	if err != nil {
 		return View{}, err
@@ -67,7 +67,7 @@ func HostView(store Store, host string, period Period, filter Filter) (View, err
 		return View{}, err
 	}
 
-	hourly, err := hours(store, name, period, filter)
+	hourly, err := hours(store, name, period, filter, moment)
 	if err != nil {
 		return View{}, err
 	}

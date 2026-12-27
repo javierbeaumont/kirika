@@ -37,6 +37,9 @@ const site = "example.com"
 
 var errStore = errors.New("store failure")
 
+// The last hour of base's day, when no hour is still to come.
+var lastHour = Moment{Hour: 23, Today: dayOf(base)}
+
 // A read of a store: its method and what it is given.
 type storeRead struct {
 	method, host, period string
@@ -102,7 +105,7 @@ func TestHostViewUnknownHost(t *testing.T) {
 	} {
 		store := &fixedStore{hosts: []string{site, "site.example"}}
 
-		got, err := HostView(store, tc.host, monthOf(base), Filter{})
+		got, err := HostView(store, tc.host, monthOf(base), Filter{}, lastHour)
 		if !errors.Is(err, ErrUnknownHost) || err.Error() != tc.want || got != (View{}) || len(store.asked) != 1 {
 			t.Errorf("HostView(%q) = %+v, %v after %d reads, want %s after 1", tc.host, got, err, len(store.asked),
 				tc.want)
@@ -110,8 +113,8 @@ func TestHostViewUnknownHost(t *testing.T) {
 	}
 }
 
-// HostView matches the host in any case, and its view holds the period and the filter it is given, their hours and
-// their totals, with the unique visitors of a year or a month of anything but files.
+// HostView matches the host in any case, and its view holds the period and the filter it is given, their hours up to
+// the moment's and their totals, with the unique visitors of a year or a month of anything but files.
 func TestHostView(t *testing.T) {
 	const (
 		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5,"unique_visitors":null}`
@@ -146,7 +149,7 @@ func TestHostView(t *testing.T) {
 			totals: tc.counts, unique: tc.unique,
 		}
 
-		got, err := HostView(store, "Example.COM", tc.period, tc.filter)
+		got, err := HostView(store, "Example.COM", tc.period, tc.filter, Moment{Hour: 5, Today: dayOf(base)})
 		if err != nil || got.Filter != tc.filter || got.Host != site || got.Period != tc.period {
 			t.Errorf("HostView of Example.COM over %s under %+v = %+v, %v, want %s and the same period and filter",
 				tc.periodText, tc.filter, got, err, site)
@@ -156,9 +159,9 @@ func TestHostView(t *testing.T) {
 			t.Errorf("totals over %s under %+v are %s, %v, want %s", tc.periodText, tc.filter, text, err, tc.want)
 		}
 
-		if got.Hours[5].Hits != tc.counts.Hits {
-			t.Errorf("hours over %s under %+v are %+v, want %d hits at 5", tc.periodText, tc.filter, got.Hours,
-				tc.counts.Hits)
+		if got.Hours[5] == nil || got.Hours[5].Hits != tc.counts.Hits || got.Hours[6] != nil {
+			t.Errorf("the hours 5 and 6 over %s under %+v read at 5 are %+v and %+v, want %d hits and nothing",
+				tc.periodText, tc.filter, got.Hours[5], got.Hours[6], tc.counts.Hits)
 		}
 
 		filter := kvstore.Filter(tc.filter)
@@ -181,21 +184,19 @@ func TestHostViewFails(t *testing.T) {
 	for place, method := range []string{"Hosts", "Totals", "Unique", "Series"} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site}}
 
-		got, err := HostView(store, site, yearOf(base), Filter{})
+		got, err := HostView(store, site, yearOf(base), Filter{}, lastHour)
 		if err != errStore || got != (View{}) {
 			t.Errorf("HostView when %s fails = %+v, %v, want only %v", method, got, err, errStore)
 		}
 	}
 }
 
-// A view in JSON holds its host, period, filter, hours and totals by name.
+// A view in JSON holds its host, period, filter, hours and totals by name, and null for an hour left out.
 func TestViewJSON(t *testing.T) {
 	view := View{Host: site, Period: monthOf(base), Totals: TimeCounters{UniqueVisitors: new(int64(1))}}
 
-	const hour = `{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":null}`
-
 	want := `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
-		`"hours":[` + strings.Repeat(hour+",", 23) + hour + `],` +
+		`"hours":[` + strings.Repeat("null,", 23) + `null],` +
 		`"period":"2000-01","totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1}}`
 
 	if got, err := json.Marshal(view); err != nil || string(got) != want {
