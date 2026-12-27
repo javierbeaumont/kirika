@@ -30,7 +30,7 @@ import (
 // ErrUnknownHost is the error of a host the store has no data of.
 var ErrUnknownHost = errors.New("query: unknown host")
 
-// Store is what HostView reads of a store.
+// Store is what HostView and HostList read of a store, which must not change between their reads.
 type Store interface {
 	Breakdown(
 		host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
@@ -69,14 +69,9 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 		return View{}, err
 	}
 
-	hosts, err := store.Hosts()
+	name, err := knownHost(store, host)
 	if err != nil {
 		return View{}, err
-	}
-
-	name := kvstore.Lowercase(host)
-	if !slices.ContainsFunc(hosts, func(known kvstore.Host) bool { return known.Name == name }) {
-		return View{}, fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
 	}
 
 	view := View{Filter: filter, Host: name, Period: period}
@@ -123,6 +118,21 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 	}
 
 	return view, nil
+}
+
+// Returns host in lowercase, as store keeps it, or ErrUnknownHost if store has no data of it.
+func knownHost(store Store, host string) (string, error) {
+	hosts, err := store.Hosts()
+	if err != nil {
+		return "", err
+	}
+
+	name := kvstore.Lowercase(host)
+	if !slices.ContainsFunc(hosts, func(known kvstore.Host) bool { return known.Name == name }) {
+		return "", fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
+	}
+
+	return name, nil
 }
 
 // Returns the counters of counts, those of host over period under filter, with the unique visitors where they apply.

@@ -23,6 +23,7 @@ package query
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"testing"
@@ -194,5 +195,55 @@ func TestListsOfStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// The pages of a list of a store, near its start and far from it, follow one another to its end.
+func TestHostListOfStore(t *testing.T) {
+	const count = 9000
+
+	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	events := make([]logparse.Event, count)
+	for place := range events {
+		events[place] = logparse.Event{
+			ClientIP: "192.0.2.1", Host: "example.com", Path: fmt.Sprintf("/%04d", place), Status: 200, Time: now,
+		}
+	}
+
+	db := storeOf(t, events...)
+
+	err := db.View(func(snapshot *kvstore.Snapshot) error {
+		next := 0
+
+		for offset := 0; offset <= count; offset += 700 {
+			view, err := HostList(snapshot, "Example.COM", "urls", Period{Year: 2000}, Filter{}, Order{Key, Ascending},
+				Page{Limit: 700, Offset: offset})
+			if err != nil {
+				return err
+			}
+
+			if view.List.RowCount != count || view.List.Total.Hits != count {
+				t.Errorf("the page at %d is of %d rows and %d hits, want %d and %[4]d", offset, view.List.RowCount,
+					view.List.Total.Hits, count)
+			}
+
+			for _, row := range view.List.Rows {
+				if want := fmt.Sprintf("/%04d", next); row.Key != want {
+					t.Fatalf("row %d of the list is %s, want %s", next, row.Key, want)
+				}
+
+				next++
+			}
+		}
+
+		if next != count {
+			t.Errorf("the pages have %d rows, want %d", next, count)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

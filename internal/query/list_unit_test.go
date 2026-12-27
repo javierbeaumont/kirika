@@ -23,6 +23,7 @@ package query
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -237,6 +238,138 @@ func TestFirstPageOfFiles(t *testing.T) {
 	want := []Row{{Key: "/b.css", Hits: 2}, {Key: "/a.css", Hits: 1}}
 	if total := (ListCounters{Hits: 3}); !slices.Equal(list.Rows, want) || list.Total != total {
 		t.Errorf("the first files are %+v of %+v, want %+v of %+v", list.Rows, list.Total, want, total)
+	}
+}
+
+// A list comes by the order asked, either way, and ties by its default order. By a counter that does not apply, every
+// row ties. The answer names the order and the page asked.
+func TestPagedList(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.URLs: {
+		{"/a", kvstore.Counts{HitBandwidth: 30, Hits: 2, Pages: 1}},
+		{"/b", kvstore.Counts{HitBandwidth: 10, Hits: 5, Pages: 2}},
+		{"/c", kvstore.Counts{HitBandwidth: 30, Hits: 5, Pages: 1}},
+		{"/d", kvstore.Counts{HitBandwidth: 20, Hits: 9}},
+	}}}
+
+	for order, want := range map[Order]string{
+		{Bandwidth, Ascending}:  "/b 5, /d 9, /c 5, /a 2",
+		{Bandwidth, Descending}: "/c 5, /a 2, /d 9, /b 5",
+		{Entries, Descending}:   "/b 5, /c 5, /a 2, /d 9",
+		{Exits, Ascending}:      "/b 5, /c 5, /a 2, /d 9",
+		{Hits, Ascending}:       "/a 2, /b 5, /c 5, /d 9",
+		{Hits, Descending}:      "/d 9, /b 5, /c 5, /a 2",
+		{Key, Ascending}:        "/a 2, /b 5, /c 5, /d 9",
+		{Key, Descending}:       "/d 9, /c 5, /b 5, /a 2",
+		{Pages, Ascending}:      "/d 9, /c 5, /a 2, /b 5",
+		{Pages, Descending}:     "/b 5, /c 5, /a 2, /d 9",
+	} {
+		rows := strings.Split(want, ", ")
+
+		for offset := range 5 {
+			page := Page{Limit: 2, Offset: offset}
+
+			list, err := pagedList(store, site, monthOf(base), Filter{}, "urls", order, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			part := strings.Join(rows[offset:min(offset+2, 4)], ", ")
+			if got := keysAndHits(list); got != part || list.Order != order || list.Page != page ||
+				list.RowCount != 4 || list.Total.Hits != 21 {
+				t.Errorf("%+v by %v is %s in %+v, want %s of 4 rows and 21 hits", page, order, got, list, part)
+			}
+		}
+	}
+}
+
+// HostList matches the host in any case, reads its list over the period under the filter and returns both with the page
+// asked.
+func TestHostList(t *testing.T) {
+	filter := Filter{Audience: kvstore.Bots, Status: kvstore.AllStatuses}
+	order, page := Order{Key, Descending}, Page{Limit: 1, Offset: 1}
+
+	for name, dimension := range map[string]kvstore.Dimension{
+		"referrers": kvstore.Referrers, "urls": kvstore.URLs,
+	} {
+		for period, text := range map[Period]string{yearOf(base): "2000", monthOf(base): "2000-01"} {
+			store := &fixedStore{hosts: []string{"example.org", site}, values: map[kvstore.Dimension][]valueCounts{
+				dimension: {
+					{"a", kvstore.Counts{Hits: 1}}, {"b", kvstore.Counts{Hits: 2}}, {"c", kvstore.Counts{Hits: 3}},
+				},
+			}}
+
+			got, err := HostList(store, "Example.COM", name, period, filter, order, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if rows := keysAndHits(got.List); rows != "b 2" || got.List.Order != order || got.List.Page != page ||
+				got.Filter != filter || got.Host != site || got.Period != period {
+				t.Errorf("HostList of the %s over %s = %+v with the rows %s, want b 2 and what was asked", name, text,
+					got, rows)
+			}
+
+			want := storeRead{
+				method: "Breakdown", host: site, period: text, filter: kvstore.Filter(filter), dimension: dimension,
+			}
+			if read := store.asked[len(store.asked)-1]; len(store.asked) != 2 || read != want {
+				t.Errorf("HostList of the %s over %s asked %+v, want the hosts and %+v", name, text, store.asked, want)
+			}
+		}
+	}
+}
+
+// HostList refuses a list that is none of a host's paged ones and then a day, before it reads the store, and then a
+// host the store has no data of.
+func TestHostListRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		host, name string
+		period     Period
+		kind       error
+		want       string
+		reads      int
+	}{
+		{site, "", monthOf(base), ErrUnknownList, `query: unknown list: ""`, 0},
+		{site, "clients", monthOf(base), ErrUnknownList, `query: unknown list: "clients"`, 0},
+		{"x", "hosts", dayOf(base), ErrUnknownList, `query: unknown list: "hosts"`, 0},
+		{
+			"x", "urls", dayOf(base), ErrBadParameter,
+			`query: bad parameter: period "2000-01-01", want a year or a month`, 0,
+		},
+		{"x", "urls", yearOf(base), ErrUnknownHost, `query: unknown host: "x"`, 1},
+	} {
+		store := &fixedStore{hosts: []string{site}}
+
+		got, err := HostList(store, tc.host, tc.name, tc.period, Filter{}, Order{Pages, Descending}, Page{Limit: 1})
+		if !errors.Is(err, tc.kind) || err.Error() != tc.want || got != (ListView{}) || len(store.asked) != tc.reads {
+			t.Errorf("HostList of %q of %s = %+v, %v after %d reads, want %s after %d", tc.name, tc.host, got, err,
+				len(store.asked), tc.want, tc.reads)
+		}
+	}
+}
+
+// HostList returns the failure of any of its reads of the store as it is, and no list.
+func TestHostListFails(t *testing.T) {
+	for failing := 1; failing <= 2; failing++ {
+		store := &fixedStore{failing: failing, hosts: []string{site}}
+
+		got, err := HostList(store, site, "urls", yearOf(base), Filter{}, Order{Pages, Descending}, Page{Limit: 1})
+		if err != errStore || got != (ListView{}) {
+			t.Errorf("HostList whose read %d fails = %+v, %v, want only %v", failing, got, err, errStore)
+		}
+	}
+}
+
+// A list's view in JSON holds each of its parts by name.
+func TestListViewJSON(t *testing.T) {
+	view := ListView{Host: site, List: &List{RowCount: 2}, Period: monthOf(base)}
+
+	want := `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
+		`"list":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
+		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},"period":"2000-01"}`
+
+	if got, err := json.Marshal(view); err != nil || string(got) != want {
+		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)
 	}
 }
 

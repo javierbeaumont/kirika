@@ -66,16 +66,17 @@ var listColumns = map[string][]Column{
 	"urls":      {Bandwidth, Entries, Exits, Hits, Key, Pages},
 }
 
-// The default orders of each list of a host, each breaking the ties of the one before.
+// The default orders of each list, each breaking the ties of the one before.
 var defaultOrders = map[string][]Order{
 	"clients":   {{Hits, Descending}, {Key, Ascending}},
+	"hosts":     {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 	"referrers": {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 	"status":    {{Key, Ascending}},
 	"urls":      {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 }
 
 // ParseOrder returns the order of a paged list that sort and dir name: one of the list's columns, and asc or desc. ""
-// names pages as the column, and as the direction asc for the key and desc for a counter. Any other list is
+// names the list's default column, and as the direction asc for the key and desc for a counter. Any other list is
 // ErrUnknownList.
 func ParseOrder(list, sort, dir string) (Order, error) {
 	columns, ok := listColumns[list]
@@ -83,7 +84,7 @@ func ParseOrder(list, sort, dir string) (Order, error) {
 		return Order{}, fmt.Errorf("%w: %s", ErrUnknownList, echoed(list))
 	}
 
-	order := Order{Column: Pages, Direction: Descending}
+	order := defaultOrders[list][0]
 
 	switch {
 	case sort == "":
@@ -107,12 +108,18 @@ func ParseOrder(list, sort, dir string) (Order, error) {
 	return order, nil
 }
 
-// Compares two rows by the first of orders, each by pages, hits or key, that tells them apart.
+// Compares two rows by the first of orders, each by any column but visits, that tells them apart.
 func compareRows(left, right Row, orders []Order) int {
 	for _, order := range orders {
 		var compared int
 
 		switch order.Column {
+		case Bandwidth:
+			compared = cmp.Compare(left.Bandwidth, right.Bandwidth)
+		case Entries:
+			compared = compareCounters(left.Entries, right.Entries)
+		case Exits:
+			compared = compareCounters(left.Exits, right.Exits)
 		case Hits:
 			compared = cmp.Compare(left.Hits, right.Hits)
 		case Pages:

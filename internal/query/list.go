@@ -21,6 +21,7 @@ package query
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/javierbeaumont/kirika/internal/kvstore"
@@ -68,6 +69,41 @@ func (l List) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields(l))
 }
 
+// ListView is the host, the period and the filter of a list, and a page of it.
+type ListView struct {
+	Filter Filter `json:"filter"`
+	Host   string `json:"host"`
+	List   *List  `json:"list"`
+	Period Period `json:"period"`
+}
+
+// HostList returns page of the list called name, referrers or urls, of host over period under filter, ordered by order
+// and then by the list's default order. Any other list is ErrUnknownList, and a day, which has no lists, is
+// ErrBadParameter. The host is matched as in HostView. Order and page are as ParseOrder and ParsePage return them.
+func HostList(
+	store Store, host, name string, period Period, filter Filter, order Order, page Page,
+) (ListView, error) {
+	if _, ok := listDimensions[name]; !ok {
+		return ListView{}, fmt.Errorf("%w: %s", ErrUnknownList, echoed(name))
+	}
+
+	if period.Day != 0 {
+		return ListView{}, fmt.Errorf("%w: period %s, want a year or a month", ErrBadParameter, echoed(period.String()))
+	}
+
+	known, err := knownHost(store, host)
+	if err != nil {
+		return ListView{}, err
+	}
+
+	list, err := pagedList(store, known, period, filter, name, order, page)
+	if err != nil {
+		return ListView{}, err
+	}
+
+	return ListView{Filter: filter, Host: known, List: list, Period: period}, nil
+}
+
 // Returns the kinds of client of host over period under filter.
 func clients(store Store, host string, period Period, filter Filter) (*List, error) {
 	rows, total, err := everyRow(store, host, period, filter, kvstore.ClientKinds)
@@ -99,22 +135,23 @@ func statusCodes(store Store, host string, period Period, filter Filter, totals 
 // Returns the first page of the list called name of host over period under filter, at most limit rows in its default
 // order.
 func firstPage(store Store, host string, period Period, filter Filter, name string, limit int) (*List, error) {
-	orders := defaultOrders[name]
-	first := firstRows{limit: limit, orders: orders}
-	count := 0
+	return pagedList(store, host, period, filter, name, defaultOrders[name][0], Page{Limit: limit})
+}
 
-	total, err := breakdown(store, host, period, filter, listDimensions[name], func(row Row) {
-		count++
+// Returns page of the list called name of host over period under filter, by order and then by the list's default order.
+func pagedList(
+	store Store, host string, period Period, filter Filter, name string, order Order, page Page,
+) (*List, error) {
+	read := func(yield func(row Row)) (kvstore.Counts, error) {
+		return breakdown(store, host, period, filter, listDimensions[name], yield)
+	}
 
-		first.add(row)
-	})
+	rows, count, total, err := pageRows(read, slices.Concat([]Order{order}, defaultOrders[name]), page)
 	if err != nil {
 		return nil, err
 	}
 
-	return &List{
-		Order: orders[0], Limit: limit, RowCount: count, Rows: first.sorted(), Total: filter.listCounters(total),
-	}, nil
+	return &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: filter.listCounters(total)}, nil
 }
 
 // Returns the rows breakdown yields and the sum of their counts.

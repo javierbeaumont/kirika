@@ -36,8 +36,8 @@ var columnNames = map[string][]string{
 	"urls":      {"bandwidth", "entries", "exits", "hits", "key", "pages"},
 }
 
-// ParseOrder reads each column of a list in each direction. For no name it takes pages as the column, and as the
-// direction asc for the key and desc for a counter.
+// ParseOrder reads each column of a list in each direction. For no name it takes the list's default column, pages, and
+// as the direction asc for the key and desc for a counter.
 func TestParseOrder(t *testing.T) {
 	for list, columns := range columnNames {
 		for dir, direction := range map[string]Direction{"": "desc", "asc": "asc", "desc": "desc"} {
@@ -139,7 +139,7 @@ func TestOrderJSON(t *testing.T) {
 }
 
 // Rows compare by the first order that tells them apart, each in its direction, and are equal when none does. A row
-// with no pages ties with any by pages.
+// ties with any by a counter it does not have.
 func TestCompareRows(t *testing.T) {
 	row := func(key string, hits int64) Row {
 		return Row{Key: key, Hits: hits}
@@ -147,6 +147,10 @@ func TestCompareRows(t *testing.T) {
 
 	paged := func(key string, pages int64) Row {
 		return Row{Key: key, Pages: &pages}
+	}
+
+	visited := func(key string, entries, exits int64) Row {
+		return Row{Key: key, Entries: &entries, Exits: &exits}
 	}
 
 	byHits, byKey, byPages := Order{Hits, Descending}, Order{Key, Ascending}, Order{Pages, Descending}
@@ -168,6 +172,10 @@ func TestCompareRows(t *testing.T) {
 		{paged("a", 1), row("b", 2), []Order{byPages, byHits}, 1},
 		{paged("a", 2), paged("b", 2), []Order{byPages, byKey}, -1},
 		{row("a", 1), row("b", 2), []Order{byPages, byHits}, 1},
+		{Row{Key: "a", Bandwidth: 1}, Row{Key: "b", Bandwidth: 2}, []Order{{Bandwidth, Descending}, byKey}, 1},
+		{visited("a", 1, 2), visited("b", 2, 1), []Order{{Entries, Descending}, byKey}, 1},
+		{visited("a", 2, 1), visited("b", 1, 2), []Order{{Exits, Descending}, byKey}, 1},
+		{visited("a", 1, 1), row("b", 1), []Order{{Entries, Descending}, {Exits, Descending}, byKey}, -1},
 	} {
 		got, back := compareRows(tc.left, tc.right, tc.orders), compareRows(tc.right, tc.left, tc.orders)
 		if got != tc.want || back != -tc.want {
