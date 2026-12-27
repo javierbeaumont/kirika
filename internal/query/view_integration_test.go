@@ -116,9 +116,9 @@ func TestViewOfStore(t *testing.T) {
 	}
 }
 
-// The lists of a view of a store hold the hits of each key under each status filter. All but the referrers, which not
-// every line has, add up to the view's totals: a line with no status is an error with a row of its own among the status
-// codes.
+// The lists of a view of a store hold the hits of each key under each status filter. All but the referrers, which leave
+// out the host's own page, add up to the view's totals: a line with no status is an error with a row of its own among
+// the status codes.
 func TestListsOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
@@ -129,7 +129,7 @@ func TestListsOfStore(t *testing.T) {
 	}{
 		{"/gone", "https://a.example/", 404},
 		{"/", "https://b.example/", 200},
-		{"/", "", 0},
+		{"/", "http://WWW.example.com:80/", 0},
 		{"/", "https://b.example/", 200},
 	} {
 		events = append(events, logparse.Event{

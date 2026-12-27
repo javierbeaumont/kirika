@@ -79,7 +79,8 @@ type ListView struct {
 
 // HostList returns page of the list called name, referrers or urls, of host over period under filter, ordered by order
 // and then by the list's default order. Any other list is ErrUnknownList, and a day, which has no lists, is
-// ErrBadParameter. The host is matched as in HostView. Order and page are as ParseOrder and ParsePage return them.
+// ErrBadParameter. The referrers leave out the host's own pages, which only a valid host has. The host is matched as in
+// HostView. Order and page are as ParseOrder and ParsePage return them.
 func HostList(
 	store Store, host, name string, period Period, filter Filter, order Order, page Page,
 ) (ListView, error) {
@@ -161,13 +162,19 @@ func everyRow(
 }
 
 // Calls yield with a row for each value of dimension that counts something for host over period under filter, and
-// returns the sum of their counts.
+// returns the sum of their counts. The referrers leave out the host's own pages.
 func breakdown(
 	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension, yield func(row Row),
 ) (kvstore.Counts, error) {
 	var total kvstore.Counts
 
+	site := withoutPort(host)
+
 	err := store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
+		if dimension == kvstore.Referrers && ownPage(value, site) {
+			return
+		}
+
 		yield(Row{Key: value, ListCounters: filter.listCounters(counts[0])})
 		total.Add(counts[0])
 	}, dimension)

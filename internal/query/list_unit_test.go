@@ -282,6 +282,44 @@ func TestPagedList(t *testing.T) {
 	}
 }
 
+// The referrers leave the host's own pages out of their rows, row count and total. The URLs keep them.
+func TestPagedListOwnPages(t *testing.T) {
+	values := []valueCounts{
+		{"http://www.example.com/", kvstore.Counts{HitBandwidth: 50, Hits: 5, Pages: 5}},
+		{"https://example.com/a", kvstore.Counts{HitBandwidth: 40, Hits: 4, Pages: 4}},
+		{"https://example.org/", kvstore.Counts{HitBandwidth: 30, Hits: 3, Pages: 1}},
+	}
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.Referrers: values, kvstore.URLs: values}}
+
+	for _, tc := range []struct {
+		name, rows string
+		count      int
+		total      string
+	}{
+		{
+			"referrers", "https://example.org/ 3", 1,
+			`{"bandwidth":30,"hits":3,"pages":1,"visits":null,"entries":null,"exits":null}`,
+		},
+		{
+			"urls", "http://www.example.com/ 5, https://example.com/a 4, https://example.org/ 3", 3,
+			`{"bandwidth":120,"hits":12,"pages":10,"visits":null,"entries":null,"exits":null}`,
+		},
+	} {
+		order, page := Order{Bandwidth, Descending}, Page{Limit: 9}
+
+		list, err := pagedList(store, site+":8443", monthOf(base), Filter{}, tc.name, order, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		total, err := json.Marshal(list.Total)
+		if got := keysAndHits(list); got != tc.rows || list.RowCount != tc.count || string(total) != tc.total {
+			t.Errorf("the %s are %s, %d rows of %s, %v, want %s, %d rows of %s", tc.name, got, list.RowCount, total,
+				err, tc.rows, tc.count, tc.total)
+		}
+	}
+}
+
 // HostList matches the host in any case, reads its list over the period under the filter and returns both with the page
 // asked.
 func TestHostList(t *testing.T) {

@@ -44,9 +44,10 @@ type Store interface {
 
 // View is the host, the period and the filter of a report, its totals, ratios and averages, what the filter leaves out,
 // each hour of the day added up over the days of the period, each day of a year or a month, each month of a year, and
-// the lists of a year or a month: the kinds of client and the status codes, whole, and the first rows of the referrers
-// and the URLs. What a period does not have is nil, as is LeftOut under the filter that counts every request; in Ratios
-// and Averages, only the values can be nil. A month, a day or an hour still to come is nil unless it counts something.
+// the lists of a year or a month: the kinds of client and the status codes, whole, and the first rows of the URLs and
+// the external referrers. What a period does not have is nil, as is LeftOut under the filter that counts every request;
+// in Ratios and Averages, only the values can be nil. A month, a day or an hour still to come is nil unless it counts
+// something.
 type View struct {
 	Averages  Averages          `json:"averages"`
 	Clients   *List             `json:"clients"`
