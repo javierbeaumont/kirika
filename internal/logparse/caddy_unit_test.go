@@ -62,7 +62,7 @@ func TestParseCaddyJSONClientIP(t *testing.T) {
 
 // Each error names the field it refused, if any, and quotes neither a value nor a header's name.
 func TestParseCaddyJSONErrors(t *testing.T) {
-	const wrongTs = "caddy: ts is missing or outside years 1970-9999"
+	const wrongTimestamp = "caddy: ts is missing or outside years 1970-9999"
 
 	for _, tc := range []struct {
 		line []byte
@@ -73,11 +73,11 @@ func TestParseCaddyJSONErrors(t *testing.T) {
 		{[]byte(`"192.0.2.1"`), "caddy: not a JSON object"},
 		{[]byte(`[192]`), "caddy: not a JSON object"},
 		{caddyEntry(`"946684800"`, "200", "1"), "caddy: ts has the wrong type"},
-		{caddyEntry("0", "200", "1"), wrongTs},
-		{caddyEntry("-1", "200", "1"), wrongTs},
-		{caddyEntry("253402300800", "200", "1"), wrongTs},
-		{caddyEntry("1e30", "200", "1"), wrongTs},
-		{[]byte(`{"request":{"method":"GET","uri":"/"},"status":200,"size":1}`), wrongTs},
+		{caddyEntry("0", "200", "1"), wrongTimestamp},
+		{caddyEntry("-1", "200", "1"), wrongTimestamp},
+		{caddyEntry("253402300800", "200", "1"), wrongTimestamp},
+		{caddyEntry("1e30", "200", "1"), wrongTimestamp},
+		{[]byte(`{"request":{"method":"GET","uri":"/"},"status":200,"size":1}`), wrongTimestamp},
 		{caddyEntry("946684800", `"200"`, "1"), "caddy: status has the wrong type"},
 		{caddyEntry("946684800", "200.5", "1"), "caddy: status has the wrong type"},
 		{caddyEntry("946684800", "1e400", "1"), "caddy: status has the wrong type"},

@@ -32,13 +32,9 @@ func TestListMarshalJSON(t *testing.T) {
 	entries, exits, pages, visits := int64(2), int64(3), int64(5), int64(6)
 
 	list := List{
-		Order:    Order{Column: Pages, Direction: Descending},
-		Page:     Page{Limit: 7, Offset: 8},
-		RowCount: 9,
-		Rows:     []Row{{Key: "/", ListCounters: ListCounters{Counters: Counters{Bandwidth: 10, Hits: 11}}}, {}},
-		Total: ListCounters{
-			Counters: Counters{Bandwidth: 1, Hits: 4, Pages: &pages, Visits: &visits}, Entries: &entries, Exits: &exits,
-		},
+		Column: Pages, Direction: Descending, Limit: 7, Offset: 8, RowCount: 9,
+		Rows:  []Row{{Key: "/", Bandwidth: 10, Hits: 11}, {}},
+		Total: ListCounters{Bandwidth: 1, Hits: 4, Pages: &pages, Visits: &visits, Entries: &entries, Exits: &exits},
 	}
 
 	want := `{"sort":"pages","dir":"desc","limit":7,"offset":8,"row_count":9,` +
