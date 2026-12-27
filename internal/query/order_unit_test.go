@@ -138,13 +138,18 @@ func TestOrderJSON(t *testing.T) {
 	}
 }
 
-// Rows compare by the first order that tells them apart, each in its direction, and are equal when none does.
+// Rows compare by the first order that tells them apart, each in its direction, and are equal when none does. A row
+// with no pages ties with any by pages.
 func TestCompareRows(t *testing.T) {
 	row := func(key string, hits int64) Row {
 		return Row{Key: key, Hits: hits}
 	}
 
-	byHits, byKey := Order{Hits, Descending}, Order{Key, Ascending}
+	paged := func(key string, pages int64) Row {
+		return Row{Key: key, Pages: &pages}
+	}
+
+	byHits, byKey, byPages := Order{Hits, Descending}, Order{Key, Ascending}, Order{Pages, Descending}
 
 	for _, tc := range []struct {
 		left, right Row
@@ -159,6 +164,10 @@ func TestCompareRows(t *testing.T) {
 		{row("a", 2), row("b", 2), []Order{byHits}, 0},
 		{row("a", 2), row("a", 2), []Order{byHits, byKey}, 0},
 		{row("", 1), row("200", 1), []Order{byKey}, -1},
+		{paged("a", 1), paged("b", 3), []Order{byPages, byKey}, 1},
+		{paged("a", 1), row("b", 2), []Order{byPages, byHits}, 1},
+		{paged("a", 2), paged("b", 2), []Order{byPages, byKey}, -1},
+		{row("a", 1), row("b", 2), []Order{byPages, byHits}, 1},
 	} {
 		got, back := compareRows(tc.left, tc.right, tc.orders), compareRows(tc.right, tc.left, tc.orders)
 		if got != tc.want || back != -tc.want {

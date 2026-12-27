@@ -66,10 +66,12 @@ var listColumns = map[string][]Column{
 	"urls":      {Bandwidth, Entries, Exits, Hits, Key, Pages},
 }
 
-// The default orders of each list that comes whole, each breaking the ties of the one before.
+// The default orders of each list of a host, each breaking the ties of the one before.
 var defaultOrders = map[string][]Order{
-	"clients": {{Hits, Descending}, {Key, Ascending}},
-	"status":  {{Key, Ascending}},
+	"clients":   {{Hits, Descending}, {Key, Ascending}},
+	"referrers": {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
+	"status":    {{Key, Ascending}},
+	"urls":      {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 }
 
 // ParseOrder returns the order of a paged list that sort and dir name: one of the list's columns, and asc or desc. ""
@@ -105,12 +107,18 @@ func ParseOrder(list, sort, dir string) (Order, error) {
 	return order, nil
 }
 
-// Compares two rows by the first of orders, each by hits or by key, that tells them apart.
+// Compares two rows by the first of orders, each by pages, hits or key, that tells them apart.
 func compareRows(left, right Row, orders []Order) int {
 	for _, order := range orders {
-		compared := strings.Compare(left.Key, right.Key)
-		if order.Column == Hits {
+		var compared int
+
+		switch order.Column {
+		case Hits:
 			compared = cmp.Compare(left.Hits, right.Hits)
+		case Pages:
+			compared = compareCounters(left.Pages, right.Pages)
+		default:
+			compared = strings.Compare(left.Key, right.Key)
 		}
 
 		if order.Direction == Descending {
@@ -123,4 +131,13 @@ func compareRows(left, right Row, orders []Order) int {
 	}
 
 	return 0
+}
+
+// Compares two counters. One that does not apply ties with any.
+func compareCounters(left, right *int64) int {
+	if left == nil || right == nil {
+		return 0
+	}
+
+	return cmp.Compare(*left, *right)
 }

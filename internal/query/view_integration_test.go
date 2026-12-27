@@ -69,7 +69,7 @@ func TestViewOfStore(t *testing.T) {
 	})
 
 	err := db.View(func(snapshot *kvstore.Snapshot) error {
-		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{}, MomentOf(now, db.Location()))
+		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{}, 25, MomentOf(now, db.Location()))
 		if err != nil {
 			return err
 		}
@@ -104,51 +104,88 @@ func TestViewOfStore(t *testing.T) {
 	}
 }
 
-// The clients and the status codes of a view of a store add up to its totals under each status filter: a line with no
-// status is an error with a row of its own.
+// The lists of a view of a store hold the hits of each key under each status filter. All but the referrers, which not
+// every line has, add up to the view's totals: a line with no status is an error with a row of its own among the status
+// codes.
 func TestListsOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	var events []logparse.Event
-	for _, status := range []int{404, 200, 0, 200} {
+	for _, line := range []struct {
+		path, referrer string
+		status         int
+	}{
+		{"/gone", "https://a.example/", 404},
+		{"/", "https://b.example/", 200},
+		{"/", "", 0},
+		{"/", "https://b.example/", 200},
+	} {
 		events = append(events, logparse.Event{
-			ClientIP: "192.0.2.1", Host: "example.com", Path: "/", Size: 3, Status: status, Time: now,
+			ClientIP: "192.0.2.1", Host: "example.com", Path: line.path, Referer: line.referrer, Size: 3,
+			Status: line.status, Time: now,
 		})
 	}
 
 	db := storeOf(t, events...)
 
 	for _, tc := range []struct {
-		filter          Filter
-		clients, status map[string]int64 // the hits of each key
+		filter                           Filter
+		clients, referrers, status, urls map[string]int64 // the hits of each key
 	}{
-		{Filter{}, map[string]int64{"unknown": 2}, map[string]int64{"200": 2}},
+		{
+			Filter{},
+			map[string]int64{"unknown": 2},
+			map[string]int64{"https://b.example/": 2},
+			map[string]int64{"200": 2},
+			map[string]int64{"/": 2},
+		},
 		{
 			Filter{Status: kvstore.AllStatuses},
 			map[string]int64{"unknown": 4},
+			map[string]int64{"https://a.example/": 1, "https://b.example/": 2},
 			map[string]int64{"": 1, "200": 2, "404": 1},
+			map[string]int64{"/": 3, "/gone": 1},
 		},
-		{Filter{Status: kvstore.Errors}, map[string]int64{"unknown": 2}, map[string]int64{"": 1, "404": 1}},
+		{
+			Filter{Status: kvstore.Errors},
+			map[string]int64{"unknown": 2},
+			map[string]int64{"https://a.example/": 1},
+			map[string]int64{"": 1, "404": 1},
+			map[string]int64{"/": 1, "/gone": 1},
+		},
 	} {
+		var referred int64
+		for _, hits := range tc.referrers {
+			referred += hits
+		}
+
 		err := db.View(func(snapshot *kvstore.Snapshot) error {
-			view, err := HostView(snapshot, "example.com", Period{Year: 2000}, tc.filter, MomentOf(now, db.Location()))
+			moment := MomentOf(now, db.Location())
+
+			view, err := HostView(snapshot, "example.com", Period{Year: 2000}, tc.filter, 25, moment)
 			if err != nil {
 				return err
 			}
 
 			for _, list := range []struct {
-				name string
-				got  *List
-				want map[string]int64
-			}{{"clients", view.Clients, tc.clients}, {"status codes", view.Status, tc.status}} {
+				name  string
+				got   *List
+				want  map[string]int64
+				total int64
+			}{
+				{"clients", view.Clients, tc.clients, view.Totals.Hits},
+				{"referrers", view.Referrers, tc.referrers, referred},
+				{"status codes", view.Status, tc.status, view.Totals.Hits},
+				{"URLs", view.URLs, tc.urls, view.Totals.Hits},
+			} {
 				hits := map[string]int64{}
 				for _, row := range list.got.Rows {
 					hits[row.Key] = row.Hits
 				}
 
-				if !maps.Equal(hits, list.want) || list.got.Total.Hits != view.Totals.Hits {
-					t.Errorf("the hits of the %s under %+v are %v of %d, want %v of the %d of the totals", list.name,
-						tc.filter, hits, list.got.Total.Hits, list.want, view.Totals.Hits)
+				if !maps.Equal(hits, list.want) || list.got.Total.Hits != list.total {
+					t.Errorf("the hits of the %s under %+v are %v of %d, want %v of %d", list.name, tc.filter, hits,
+						list.got.Total.Hits, list.want, list.total)
 				}
 			}
 

@@ -24,6 +24,7 @@ package query
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -139,11 +140,25 @@ func TestHostViewUnknownHost(t *testing.T) {
 	} {
 		store := &fixedStore{hosts: []string{site, "site.example"}}
 
-		got, err := HostView(store, tc.host, monthOf(base), Filter{}, lastHour)
+		got, err := HostView(store, tc.host, monthOf(base), Filter{}, 25, lastHour)
 		if !errors.Is(err, ErrUnknownHost) || err.Error() != tc.want || !reflect.DeepEqual(got, View{}) ||
 			len(store.asked) != 1 {
 			t.Errorf("HostView(%q) = %+v, %v after %d reads, want %s after 1", tc.host, got, err, len(store.asked),
 				tc.want)
+		}
+	}
+}
+
+// HostView refuses a number of rows outside 1 to MaxRows before it reads the store.
+func TestHostViewRefusesRows(t *testing.T) {
+	for _, rows := range []int{-1, 0, 1001} {
+		store := &fixedStore{hosts: []string{site}}
+		want := fmt.Sprintf("query: rows %d, want 1 to 1000", rows)
+
+		got, err := HostView(store, site, yearOf(base), Filter{}, rows, lastHour)
+		if err == nil || err.Error() != want || !reflect.DeepEqual(got, View{}) || len(store.asked) != 0 {
+			t.Errorf("HostView of %d rows = %+v, %v after %d reads, want %s after none", rows, got, err,
+				len(store.asked), want)
 		}
 	}
 }
@@ -182,7 +197,7 @@ func TestHostView(t *testing.T) {
 			unique: map[string]uint64{tc.periodText: tc.unique},
 		}
 
-		got, err := HostView(store, "Example.COM", tc.period, tc.filter, lastHour)
+		got, err := HostView(store, "Example.COM", tc.period, tc.filter, 25, lastHour)
 		if err != nil || got.Filter != tc.filter || got.Host != site || got.Period != tc.period {
 			t.Errorf("HostView of Example.COM over %s under %+v = %+v, %v, want %s and the same period and filter",
 				tc.periodText, tc.filter, got, err, site)
@@ -223,7 +238,7 @@ func TestHostViewSeries(t *testing.T) {
 	} {
 		store := &fixedStore{hosts: []string{site}}
 
-		got, err := HostView(store, "Example.COM", tc.period, filter, Moment{Hour: 5, Today: dayOf(base)})
+		got, err := HostView(store, "Example.COM", tc.period, filter, 25, Moment{Hour: 5, Today: dayOf(base)})
 		if err != nil || len(got.Days) != tc.days || len(got.Months) != tc.months {
 			t.Errorf("the view of %s has %d days and %d months, %v, want %d and %d", tc.periodText, len(got.Days),
 				len(got.Months), err, tc.days, tc.months)
@@ -245,13 +260,15 @@ func TestHostViewSeries(t *testing.T) {
 	}
 }
 
-// The view of a year or a month has the clients and the status codes of its period, with a row for the lines with no
-// status. A day's has neither.
+// The view of a year or a month has the lists of its period: the clients and the status codes, with a row for the lines
+// with no status, and the first referrers and URLs, as many as asked. A day's has none.
 func TestHostViewLists(t *testing.T) {
 	filter := Filter{Audience: kvstore.AllAudiences, Status: kvstore.AllStatuses}
 	reads := []storeRead{}
 
-	for _, dimension := range []kvstore.Dimension{kvstore.ClientKinds, kvstore.StatusCodes} {
+	for _, dimension := range []kvstore.Dimension{
+		kvstore.ClientKinds, kvstore.Referrers, kvstore.StatusCodes, kvstore.URLs,
+	} {
 		reads = append(reads, storeRead{
 			method: "Breakdown", host: site, filter: kvstore.Filter(filter), dimension: dimension,
 		})
@@ -262,21 +279,32 @@ func TestHostViewLists(t *testing.T) {
 			hosts: []string{site}, totals: map[string]kvstore.Counts{text: {Hits: 3}},
 			values: map[kvstore.Dimension][]valueCounts{
 				kvstore.ClientKinds: {{"bot", kvstore.Counts{Hits: 3}}},
+				kvstore.Referrers: {
+					{"https://a.example/", kvstore.Counts{Hits: 1}}, {"https://b.example/", kvstore.Counts{Hits: 2}},
+				},
 				kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 2}}},
+				kvstore.URLs:        {{"/a", kvstore.Counts{Hits: 1}}, {"/b", kvstore.Counts{Hits: 2}}},
 			},
 		}
 
-		view, err := HostView(store, site, period, filter, lastHour)
+		view, err := HostView(store, site, period, filter, 1, lastHour)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if got, want := keysAndHits(view.Clients), "bot 3"; got != want {
-			t.Errorf("the clients over %s are %s, want %s", text, got, want)
-		}
-
-		if got, want := keysAndHits(view.Status), " 1, 200 2"; got != want {
-			t.Errorf("the status codes over %s are %s, want %s", text, got, want)
+		for _, tc := range []struct {
+			name string
+			list *List
+			want string
+		}{
+			{"clients", view.Clients, "bot 3"},
+			{"referrers", view.Referrers, "https://b.example/ 2"},
+			{"status codes", view.Status, " 1, 200 2"},
+			{"URLs", view.URLs, "/b 2"},
+		} {
+			if got := keysAndHits(tc.list); got != tc.want {
+				t.Errorf("the %s over %s are %s, want %s", tc.name, text, got, tc.want)
+			}
 		}
 
 		for _, read := range reads {
@@ -287,22 +315,22 @@ func TestHostViewLists(t *testing.T) {
 		}
 	}
 
-	view, err := HostView(&fixedStore{hosts: []string{site}}, site, dayOf(base), filter, lastHour)
-	if err != nil || view.Clients != nil || view.Status != nil {
-		t.Errorf("the view of a day has the clients %+v and the status codes %+v, %v, want neither", view.Clients,
-			view.Status, err)
+	view, err := HostView(&fixedStore{hosts: []string{site}}, site, dayOf(base), filter, 25, lastHour)
+	if err != nil || view.Clients != nil || view.Referrers != nil || view.Status != nil || view.URLs != nil {
+		t.Errorf("the view of a day has the lists %+v, %+v, %+v and %+v, %v, want none", view.Clients, view.Referrers,
+			view.Status, view.URLs, err)
 	}
 }
 
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
 	for place, read := range []string{
-		"hosts", "totals", "unique visitors", "hours", "clients", "days", "status codes", "month's totals",
-		"month's unique visitors",
+		"hosts", "totals", "unique visitors", "hours", "clients", "days", "referrers", "status codes", "URLs",
+		"month's totals", "month's unique visitors",
 	} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site}}
 
-		got, err := HostView(store, site, yearOf(base), Filter{}, lastHour)
+		got, err := HostView(store, site, yearOf(base), Filter{}, 25, lastHour)
 		if err != errStore || !reflect.DeepEqual(got, View{}) {
 			t.Errorf("HostView when the read of the %s fails = %+v, %v, want only %v", read, got, err, errStore)
 		}
@@ -318,9 +346,10 @@ func TestViewJSON(t *testing.T) {
 
 	want := `{"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
 		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"months":null,"period":"2000-01","status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
+		`"months":null,"period":"2000-01","referrers":null,` +
+		`"status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
 		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},` +
-		`"totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1}}`
+		`"totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1},"urls":null}`
 
 	if got, err := json.Marshal(view); err != nil || string(got) != want {
 		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)

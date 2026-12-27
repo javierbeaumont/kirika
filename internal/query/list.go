@@ -26,6 +26,12 @@ import (
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
+// The dimension of each paged list of a host.
+var listDimensions = map[string]kvstore.Dimension{
+	"referrers": kvstore.Referrers,
+	"urls":      kvstore.URLs,
+}
+
 // ListCounters are what a row of a list or its total counts.
 type ListCounters struct {
 	Counters
@@ -64,7 +70,7 @@ func (l List) MarshalJSON() ([]byte, error) {
 
 // Returns the kinds of client of host over period under filter.
 func clients(store Store, host string, period Period, filter Filter) (*List, error) {
-	rows, total, err := breakdown(store, host, period, filter, kvstore.ClientKinds)
+	rows, total, err := everyRow(store, host, period, filter, kvstore.ClientKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +81,7 @@ func clients(store Store, host string, period Period, filter Filter) (*List, err
 // Returns the status codes of host over period under filter. The lines with no status, which totals count and no code
 // does, are a row with no key.
 func statusCodes(store Store, host string, period Period, filter Filter, totals kvstore.Counts) (*List, error) {
-	rows, counted, err := breakdown(store, host, period, filter, kvstore.StatusCodes)
+	rows, counted, err := everyRow(store, host, period, filter, kvstore.StatusCodes)
 	if err != nil {
 		return nil, err
 	}
@@ -90,17 +96,49 @@ func statusCodes(store Store, host string, period Period, filter Filter, totals 
 	return wholeList("status", rows, filter.listCounters(totals)), nil
 }
 
-// Returns a row for each value of dimension that counts something for host over period under filter, and the sum of
-// their counts.
-func breakdown(
+// Returns the first page of the list called name of host over period under filter, at most limit rows in its default
+// order.
+func firstPage(store Store, host string, period Period, filter Filter, name string, limit int) (*List, error) {
+	orders := defaultOrders[name]
+	first := firstRows{limit: limit, orders: orders}
+	count := 0
+
+	total, err := breakdown(store, host, period, filter, listDimensions[name], func(row Row) {
+		count++
+
+		first.add(row)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &List{
+		Order: orders[0], Limit: limit, RowCount: count, Rows: first.sorted(), Total: filter.listCounters(total),
+	}, nil
+}
+
+// Returns the rows breakdown yields and the sum of their counts.
+func everyRow(
 	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension,
 ) (rows []Row, total kvstore.Counts, err error) {
-	err = store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
-		rows = append(rows, Row{Key: value, ListCounters: filter.listCounters(counts[0])})
+	total, err = breakdown(store, host, period, filter, dimension, func(row Row) { rows = append(rows, row) })
+
+	return rows, total, err
+}
+
+// Calls yield with a row for each value of dimension that counts something for host over period under filter, and
+// returns the sum of their counts.
+func breakdown(
+	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension, yield func(row Row),
+) (kvstore.Counts, error) {
+	var total kvstore.Counts
+
+	err := store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
+		yield(Row{Key: value, ListCounters: filter.listCounters(counts[0])})
 		total.Add(counts[0])
 	}, dimension)
 
-	return rows, total, err
+	return total, err
 }
 
 // Returns a list of all of rows in the default order of the list called name.

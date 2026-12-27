@@ -24,6 +24,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -172,6 +173,82 @@ func TestStatusCodesOfFiles(t *testing.T) {
 		if want := (ListCounters{Hits: []int64{1, 1, 2}[place]}); counters != want {
 			t.Errorf("counters %d of the status codes of files are %+v, want %+v", place, counters, want)
 		}
+	}
+}
+
+// The first page of the referrers or the URLs has the rows with the most pages, ties by hits and then by key, at most
+// as many as asked. Its total and its row count are those of every row.
+func TestFirstPage(t *testing.T) {
+	values := []valueCounts{
+		{"a", kvstore.Counts{HitBandwidth: 1, Hits: 9}},
+		{"c", kvstore.Counts{HitBandwidth: 10, Hits: 2, Pages: 2, Visits: 9}},
+		{"b", kvstore.Counts{HitBandwidth: 100, Hits: 2, Pages: 2, Visits: 9}},
+		{"d", kvstore.Counts{HitBandwidth: 1000, Hits: 3, Pages: 2}},
+	}
+
+	const (
+		head = `{"sort":"pages","dir":"desc","limit":%d,"offset":0,"row_count":4,"rows":[%s],` +
+			`"total":{"bandwidth":1111,"hits":16,"pages":6,"visits":null,"entries":null,"exits":null}}`
+		noPages   = `{"key":"a","bandwidth":1,"hits":9,"pages":0,"visits":null,"entries":null,"exits":null}`
+		tiedFirst = `{"key":"b","bandwidth":100,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}`
+		tiedLast  = `{"key":"c","bandwidth":10,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}`
+		mostHits  = `{"key":"d","bandwidth":1000,"hits":3,"pages":2,"visits":null,"entries":null,"exits":null}`
+	)
+
+	for name, dimension := range map[string]kvstore.Dimension{
+		"referrers": kvstore.Referrers, "urls": kvstore.URLs,
+	} {
+		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{dimension: values}}
+
+		for limit, rows := range map[int]string{
+			1: mostHits,
+			3: mostHits + "," + tiedFirst + "," + tiedLast,
+			5: mostHits + "," + tiedFirst + "," + tiedLast + "," + noPages,
+		} {
+			list, err := firstPage(store, site, monthOf(base), Filter{}, name, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := fmt.Sprintf(head, limit, rows)
+			if got, err := json.Marshal(list); err != nil || string(got) != want {
+				t.Errorf("the first %d %s are %s, %v, want %s", limit, name, got, err, want)
+			}
+		}
+	}
+}
+
+// The first page of files has no pages in a row or in the total, so its rows come by hits. It still names the default
+// order.
+func TestFirstPageOfFiles(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.URLs: {
+		{"/a.css", kvstore.Counts{Hits: 1, Pages: 9}}, {"/b.css", kvstore.Counts{Hits: 2}},
+	}}}
+
+	list, err := firstPage(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, "urls", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if order := (Order{Pages, Descending}); list.Order != order {
+		t.Errorf("the first files say they come by %v, want the default order, %v", list.Order, order)
+	}
+
+	want := []Row{{Key: "/b.css", Hits: 2}, {Key: "/a.css", Hits: 1}}
+	if total := (ListCounters{Hits: 3}); !slices.Equal(list.Rows, want) || list.Total != total {
+		t.Errorf("the first files are %+v of %+v, want %+v of %+v", list.Rows, list.Total, want, total)
+	}
+}
+
+// A failed read of a first page gives its error and no list.
+func TestFirstPageFails(t *testing.T) {
+	store := &fixedStore{failing: 1, values: map[kvstore.Dimension][]valueCounts{
+		kvstore.URLs: {{"/", kvstore.Counts{Hits: 1}}},
+	}}
+
+	got, err := firstPage(store, site, monthOf(base), Filter{}, "urls", 1)
+	if err != errStore || got != nil {
+		t.Errorf("a first page whose read fails = %+v, %v, want only %v", got, err, errStore)
 	}
 }
 

@@ -43,25 +43,32 @@ type Store interface {
 }
 
 // View is the host, the period and the filter of a report, its totals, each hour of the day added up over the days of
-// the period, each day of a year or a month, each month of a year, and the kinds of client and the status codes of a
-// year or a month. What a period does not have is nil. A month, a day or an hour still to come is nil unless it counts
-// something.
+// the period, each day of a year or a month, each month of a year, and the lists of a year or a month: the kinds of
+// client and the status codes, whole, and the first rows of the referrers and the URLs. What a period does not have is
+// nil. A month, a day or an hour still to come is nil unless it counts something.
 type View struct {
-	Clients *List             `json:"clients"`
-	Days    []*TimeCounters   `json:"days"`
-	Filter  Filter            `json:"filter"`
-	Host    string            `json:"host"`
-	Hours   [24]*TimeCounters `json:"hours"`
-	Months  []*TimeCounters   `json:"months"`
-	Period  Period            `json:"period"`
-	Status  *List             `json:"status"`
-	Totals  TimeCounters      `json:"totals"`
+	Clients   *List             `json:"clients"`
+	Days      []*TimeCounters   `json:"days"`
+	Filter    Filter            `json:"filter"`
+	Host      string            `json:"host"`
+	Hours     [24]*TimeCounters `json:"hours"`
+	Months    []*TimeCounters   `json:"months"`
+	Period    Period            `json:"period"`
+	Referrers *List             `json:"referrers"`
+	Status    *List             `json:"status"`
+	Totals    TimeCounters      `json:"totals"`
+	URLs      *List             `json:"urls"`
 }
 
-// HostView returns the view of host over period under filter, as read at moment. The host is matched in any case, as
-// the store keeps it in lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in
+// HostView returns the view of host over period under filter, as read at moment, with the first referrers and URLs, at
+// most rows of each. Rows outside 1 to MaxRows are an error of the caller's. The host is matched in any case, as the
+// store keeps it in lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in
 // every counter that applies, except in what is still to come.
-func HostView(store Store, host string, period Period, filter Filter, moment Moment) (View, error) {
+func HostView(store Store, host string, period Period, filter Filter, rows int, moment Moment) (View, error) {
+	if err := checkRows(rows); err != nil {
+		return View{}, err
+	}
+
 	hosts, err := store.Hosts()
 	if err != nil {
 		return View{}, err
@@ -96,7 +103,15 @@ func HostView(store Store, host string, period Period, filter Filter, moment Mom
 			return View{}, err
 		}
 
+		if view.Referrers, err = firstPage(store, name, period, filter, "referrers", rows); err != nil {
+			return View{}, err
+		}
+
 		if view.Status, err = statusCodes(store, name, period, filter, totals); err != nil {
+			return View{}, err
+		}
+
+		if view.URLs, err = firstPage(store, name, period, filter, "urls", rows); err != nil {
 			return View{}, err
 		}
 	}
