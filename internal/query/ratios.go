@@ -52,15 +52,19 @@ func (f Filter) ratios(totals TimeCounters) Ratios {
 }
 
 // Returns counter / divisor in units of unit, truncated to 2 decimals, or nil if either does not apply or divisor is 0.
-// It truncates in whole numbers: floating point would give 1.14 for 115 / 100.
 func ratio(counter, divisor *int64, unit int64) *float64 {
 	if counter == nil || divisor == nil || *divisor == 0 {
 		return nil
 	}
 
-	whole := new(big.Int).Mul(big.NewInt(*divisor), big.NewInt(unit))
-	hundredths := new(big.Int).Mul(big.NewInt(*counter), big.NewInt(100))
-	value, _ := hundredths.Quo(hundredths, whole).Float64()
+	return new(quotient(big.NewInt(*counter), new(big.Int).Mul(big.NewInt(*divisor), big.NewInt(unit))))
+}
 
-	return new(value / 100)
+// Returns dividend / divisor truncated to 2 decimals. It truncates in whole numbers: floating point would give 1.14 for
+// 115 / 100.
+func quotient(dividend, divisor *big.Int) float64 {
+	hundredths := new(big.Int).Mul(dividend, big.NewInt(100))
+	value, _ := hundredths.Quo(hundredths, divisor).Float64()
+
+	return value / 100
 }

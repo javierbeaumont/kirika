@@ -61,8 +61,8 @@ func storeOf(t *testing.T, events ...logparse.Event) *kvstore.DB {
 }
 
 // A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request.
-// It counts a page in its totals, hour, day and month, and a file not found in the traffic its filter leaves out, and
-// holds nothing still to come.
+// It counts a page in its totals, averages, hour, day and month, and a file not found in the traffic its filter leaves
+// out, and holds nothing still to come.
 func TestViewOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour)
 
@@ -94,6 +94,14 @@ func TestViewOfStore(t *testing.T) {
 			{"the month 1", view.Months[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 			{"the month 2", view.Months[1], "null"},
 			{"the traffic left out", view.LeftOut, `{"bandwidth":5,"hits":1,"pages":0,"visits":null}`},
+			{
+				"the average of a month", view.Averages.Monthly,
+				`{"bandwidth":3,"hits":1,"pages":1,"unique_visitors":1,"visits":1}`,
+			},
+			{
+				"the average of a Saturday", view.Averages.Weekdays[5],
+				`{"bandwidth":3,"hits":1,"pages":1,"unique_visitors":null,"visits":1}`,
+			},
 			{"the totals", view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 		} {
 			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {

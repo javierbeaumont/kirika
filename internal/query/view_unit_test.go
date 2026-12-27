@@ -271,6 +271,57 @@ func TestHostViewLeftOut(t *testing.T) {
 	}
 }
 
+// The averages of a view are those of its days and months up to the moment's day. A month has none by month, and a day
+// has none.
+func TestHostViewAverages(t *testing.T) {
+	today := base.AddDate(0, 1, 0)
+
+	for _, tc := range []struct {
+		period                   Period
+		points                   []kvstore.TimePoint
+		daily, monthly, saturday string
+	}{
+		{
+			yearOf(base),
+			[]kvstore.TimePoint{
+				{At: base.Format(dayPointLayout), Hits: 8},
+				{At: today.AddDate(0, 0, 1).Format(dayPointLayout), Hits: 90},
+			},
+			"0.25", "49", "1.6",
+		},
+		{monthOf(base), []kvstore.TimePoint{{At: base.Format(dayPointLayout), Hits: 8}}, "0.25", "null", "1.6"},
+		{dayOf(base), nil, "null", "null", "null"},
+	} {
+		store := &fixedStore{
+			days: tc.points, hosts: []string{site},
+			totals: map[string]kvstore.Counts{
+				monthOf(base).String(): {Hits: 8}, monthOf(today).String(): {Hits: 90},
+				monthOf(today.AddDate(0, 1, 0)).String(): {Hits: 7},
+			},
+		}
+
+		view, err := HostView(store, site, tc.period, Filter{}, 25, Moment{Today: dayOf(today)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, hits := range []struct {
+			name string
+			got  *float64
+			want string
+		}{
+			{"day", view.Averages.Daily.Hits, tc.daily},
+			{"month", view.Averages.Monthly.Hits, tc.monthly},
+			{"Saturday", view.Averages.Weekdays[5].Hits, tc.saturday},
+		} {
+			if text, err := json.Marshal(hits.got); err != nil || string(text) != hits.want {
+				t.Errorf("the hits of a %s over %s are %s on average, %v, want %s", hits.name, tc.period, text, err,
+					hits.want)
+			}
+		}
+	}
+}
+
 // Returns how many of counters are not nil.
 func present(counters []*TimeCounters) int {
 	count := 0
@@ -411,7 +462,9 @@ func TestViewJSON(t *testing.T) {
 		Totals: TimeCounters{UniqueVisitors: new(int64(1))},
 	}
 
-	want := `{"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
+	none := `{"bandwidth":null,"hits":null,"pages":null,"unique_visitors":null,"visits":null}`
+	want := `{"averages":{"daily":` + none + `,"monthly":` + none + `,"weekdays":[` + strings.Repeat(none+",", 6) +
+		none + `]},"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
 		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
 		`"left_out":null,"months":null,"period":"2000-01",` +
 		`"ratios":{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
