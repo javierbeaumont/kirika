@@ -33,16 +33,19 @@ var ErrUnknownHost = errors.New("query: unknown host")
 // Store is what HostView reads of a store.
 type Store interface {
 	Hosts() ([]kvstore.Host, error)
+	Series(host string, step kvstore.Step, period string, filter kvstore.Filter) ([]kvstore.TimePoint, error)
 	Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error)
 	Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error)
 }
 
-// View is the host, the period and the filter of a report, and its totals.
+// View is the host, the period and the filter of a report, its totals, and each hour of the day added up over the days
+// of the period.
 type View struct {
-	Filter Filter       `json:"filter"`
-	Host   string       `json:"host"`
-	Period Period       `json:"period"`
-	Totals TimeCounters `json:"totals"`
+	Filter Filter           `json:"filter"`
+	Host   string           `json:"host"`
+	Hours  [24]TimeCounters `json:"hours"`
+	Period Period           `json:"period"`
+	Totals TimeCounters     `json:"totals"`
 }
 
 // HostView returns the view of host over period under filter. The host is matched in any case, as the store keeps it in
@@ -64,7 +67,12 @@ func HostView(store Store, host string, period Period, filter Filter) (View, err
 		return View{}, err
 	}
 
-	return View{Filter: filter, Host: name, Period: period, Totals: counters}, nil
+	hourly, err := hours(store, name, period, filter)
+	if err != nil {
+		return View{}, err
+	}
+
+	return View{Filter: filter, Host: name, Hours: hourly, Period: period, Totals: counters}, nil
 }
 
 // Returns the totals of host over period under filter.

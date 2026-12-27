@@ -29,7 +29,7 @@ type Counters struct {
 	Visits    *int64 `json:"visits"`
 }
 
-// TimeCounters are the counters of a period.
+// TimeCounters are the counters of a period or of an hour of the day.
 type TimeCounters struct {
 	Counters
 

@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
@@ -40,6 +41,7 @@ var errStore = errors.New("store failure")
 type storeRead struct {
 	method, host, period string
 	filter               kvstore.Filter
+	step                 kvstore.Step
 }
 
 // A store that answers with fixed values, keeps each read it is asked for and fails the one numbered failing, from 1.
@@ -47,6 +49,7 @@ type fixedStore struct {
 	asked   []storeRead
 	failing int
 	hosts   []string
+	hours   []kvstore.TimePoint
 	totals  kvstore.Counts
 	unique  uint64
 }
@@ -70,12 +73,18 @@ func (s *fixedStore) Hosts() ([]kvstore.Host, error) {
 	return hosts, s.ask(storeRead{method: "Hosts"})
 }
 
+func (s *fixedStore) Series(
+	host string, step kvstore.Step, period string, filter kvstore.Filter,
+) ([]kvstore.TimePoint, error) {
+	return s.hours, s.ask(storeRead{"Series", host, period, filter, step})
+}
+
 func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error) {
-	return s.totals, s.ask(storeRead{"Totals", host, period, filter})
+	return s.totals, s.ask(storeRead{"Totals", host, period, filter, 0})
 }
 
 func (s *fixedStore) Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error) {
-	return s.unique, s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter})
+	return s.unique, s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0})
 }
 
 // HostView refuses a host that matches none of the store's, and reads only its hosts.
@@ -101,8 +110,8 @@ func TestHostViewUnknownHost(t *testing.T) {
 	}
 }
 
-// HostView matches the host in any case, and its view holds the period and the filter it is given and their totals,
-// with the unique visitors of a year or a month of anything but files.
+// HostView matches the host in any case, and its view holds the period and the filter it is given, their hours and
+// their totals, with the unique visitors of a year or a month of anything but files.
 func TestHostView(t *testing.T) {
 	const (
 		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5,"unique_visitors":null}`
@@ -132,7 +141,10 @@ func TestHostView(t *testing.T) {
 		{monthOf(base), "2000-01", Filter{Kind: kvstore.FileKind}, counts, 6, files, totalsOnly},
 		{dayOf(base), "2000-01-01", Filter{}, counts, 6, day, totalsOnly},
 	} {
-		store := &fixedStore{hosts: []string{"example.org", site}, totals: tc.counts, unique: tc.unique}
+		store := &fixedStore{
+			hosts: []string{"example.org", site}, hours: []kvstore.TimePoint{hourPoint(5*time.Hour, tc.counts)},
+			totals: tc.counts, unique: tc.unique,
+		}
 
 		got, err := HostView(store, "Example.COM", tc.period, tc.filter)
 		if err != nil || got.Filter != tc.filter || got.Host != site || got.Period != tc.period {
@@ -144,10 +156,19 @@ func TestHostView(t *testing.T) {
 			t.Errorf("totals over %s under %+v are %s, %v, want %s", tc.periodText, tc.filter, text, err, tc.want)
 		}
 
+		if got.Hours[5].Hits != tc.counts.Hits {
+			t.Errorf("hours over %s under %+v are %+v, want %d hits at 5", tc.periodText, tc.filter, got.Hours,
+				tc.counts.Hits)
+		}
+
+		filter := kvstore.Filter(tc.filter)
+
 		wantAsked := []storeRead{{method: "Hosts"}}
 		for _, method := range tc.methods {
-			wantAsked = append(wantAsked, storeRead{method, site, tc.periodText, kvstore.Filter(tc.filter)})
+			wantAsked = append(wantAsked, storeRead{method, site, tc.periodText, filter, 0})
 		}
+
+		wantAsked = append(wantAsked, storeRead{"Series", site, tc.periodText, filter, kvstore.Hours})
 
 		if !slices.Equal(store.asked, wantAsked) {
 			t.Errorf("the store was asked %+v, want %+v", store.asked, wantAsked)
@@ -157,7 +178,7 @@ func TestHostView(t *testing.T) {
 
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
-	for place, method := range []string{"Hosts", "Totals", "Unique"} {
+	for place, method := range []string{"Hosts", "Totals", "Unique", "Series"} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site}}
 
 		got, err := HostView(store, site, yearOf(base), Filter{})
@@ -167,11 +188,14 @@ func TestHostViewFails(t *testing.T) {
 	}
 }
 
-// A view in JSON holds its host, its period, its filter and its totals by their names.
+// A view in JSON holds its host, period, filter, hours and totals by name.
 func TestViewJSON(t *testing.T) {
 	view := View{Host: site, Period: monthOf(base), Totals: TimeCounters{UniqueVisitors: new(int64(1))}}
 
-	const want = `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
+	const hour = `{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":null}`
+
+	want := `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
+		`"hours":[` + strings.Repeat(hour+",", 23) + hour + `],` +
 		`"period":"2000-01","totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1}}`
 
 	if got, err := json.Marshal(view); err != nil || string(got) != want {

@@ -32,7 +32,7 @@ import (
 )
 
 // A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
-// and counts a page in its totals.
+// and counts a page in its totals and its hour.
 func TestViewOfStore(t *testing.T) {
 	db, err := kvstore.Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
 	if err != nil {
@@ -48,7 +48,7 @@ func TestViewOfStore(t *testing.T) {
 	batch := db.NewBatch(kvstore.DefaultOptions())
 	batch.Apply(logparse.Event{
 		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200,
-		Time: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC),
+		Time: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC).Add(17 * time.Hour),
 	})
 
 	if _, _, err := db.Flush(batch); err != nil {
@@ -65,10 +65,18 @@ func TestViewOfStore(t *testing.T) {
 			t.Errorf("the view holds the host %s, want example.com", view.Host)
 		}
 
-		const want = `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`
-
-		if got, err := json.Marshal(view.Totals); err != nil || string(got) != want {
-			t.Errorf("the totals of the view are %s, %v, want %s", got, err, want)
+		for _, tc := range []struct {
+			name string
+			got  TimeCounters
+			want string
+		}{
+			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
+			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
+			{"the totals", view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
+		} {
+			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {
+				t.Errorf("%s of the view: %s, %v, want %s", tc.name, got, err, tc.want)
+			}
 		}
 
 		return nil
