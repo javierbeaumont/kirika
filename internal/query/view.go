@@ -42,16 +42,18 @@ type Store interface {
 	Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error)
 }
 
-// View is the host, the period and the filter of a report, its totals and their ratios, each hour of the day added up
-// over the days of the period, each day of a year or a month, each month of a year, and the lists of a year or a month:
-// the kinds of client and the status codes, whole, and the first rows of the referrers and the URLs. What a period does
-// not have is nil. A month, a day or an hour still to come is nil unless it counts something.
+// View is the host, the period and the filter of a report, its totals and their ratios, what the filter leaves out,
+// each hour of the day added up over the days of the period, each day of a year or a month, each month of a year, and
+// the lists of a year or a month: the kinds of client and the status codes, whole, and the first rows of the referrers
+// and the URLs. What a period does not have is nil, as is LeftOut under the filter that counts every request. A month,
+// a day or an hour still to come is nil unless it counts something.
 type View struct {
 	Clients   *List             `json:"clients"`
 	Days      []*TimeCounters   `json:"days"`
 	Filter    Filter            `json:"filter"`
 	Host      string            `json:"host"`
 	Hours     [24]*TimeCounters `json:"hours"`
+	LeftOut   *Counters         `json:"left_out"`
 	Months    []*TimeCounters   `json:"months"`
 	Period    Period            `json:"period"`
 	Ratios    Ratios            `json:"ratios"`
@@ -88,6 +90,10 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 
 	view.Ratios = filter.ratios(view.Totals)
 
+	if view.LeftOut, err = leftOut(store, name, period, filter, totals); err != nil {
+		return View{}, err
+	}
+
 	if view.Hours, err = hours(store, name, period, filter, moment); err != nil {
 		return View{}, err
 	}
@@ -121,6 +127,24 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 	}
 
 	return view, nil
+}
+
+// Returns the counters of the requests to host over period that filter leaves out, totals being those it counts, or nil
+// under the filter that counts every request. They have no visits, as in AWStats' traffic not viewed:
+// https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L13596-L13635
+func leftOut(store Store, host string, period Period, filter Filter, totals kvstore.Counts) (*Counters, error) {
+	if filter == everything {
+		return nil, nil
+	}
+
+	all, err := store.Totals(host, period.String(), kvstore.Filter(everything))
+	if err != nil {
+		return nil, err
+	}
+
+	rest := remainder(all, totals)
+
+	return &Counters{Bandwidth: rest.HitBandwidth, Hits: rest.Hits, Pages: &rest.Pages}, nil
 }
 
 // Returns host in lowercase, as store keeps it, or ErrUnknownHost if store has no data of it.

@@ -122,10 +122,7 @@ func statusCodes(store Store, host string, period Period, filter Filter, totals 
 		return nil, err
 	}
 
-	if hits := totals.Hits - counted.Hits; hits != 0 {
-		// The bytes of files are a difference of capped counters, so the codes can hold more than the totals.
-		bandwidth := max(0, totals.HitBandwidth-counted.HitBandwidth)
-		rest := kvstore.Counts{HitBandwidth: bandwidth, Hits: hits, Pages: totals.Pages - counted.Pages}
+	if rest := remainder(totals, counted); rest.Hits != 0 {
 		rows = append(rows, Row{ListCounters: filter.listCounters(rest)})
 	}
 

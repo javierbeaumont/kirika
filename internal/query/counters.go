@@ -73,3 +73,13 @@ func (f Filter) countsUnique(period Period) bool {
 func (f Filter) countsVisits() bool {
 	return f.countsPages() && f.Status != kvstore.Errors
 }
+
+// Returns the bandwidth, the hits and the pages of whole that part does not count.
+func remainder(whole, part kvstore.Counts) kvstore.Counts {
+	return kvstore.Counts{
+		// The bytes of files are a difference of capped counters, so a part can hold more than the whole.
+		HitBandwidth: max(0, whole.HitBandwidth-part.HitBandwidth),
+		Hits:         whole.Hits - part.Hits,
+		Pages:        whole.Pages - part.Pages,
+	}
+}

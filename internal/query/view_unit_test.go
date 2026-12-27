@@ -57,6 +57,7 @@ type valueCounts struct {
 
 // A store that answers with fixed values, keeps each read it is asked for and fails the one numbered failing, from 1.
 type fixedStore struct {
+	all     map[string]kvstore.Counts // the totals of every request, by period, instead of those in totals
 	asked   []storeRead
 	days    []kvstore.TimePoint
 	failing int
@@ -112,7 +113,12 @@ func (s *fixedStore) Series(
 }
 
 func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error) {
-	return s.totals[period], s.ask(storeRead{"Totals", host, period, filter, 0, 0})
+	err := s.ask(storeRead{"Totals", host, period, filter, 0, 0})
+	if all, ok := s.all[period]; ok && Filter(filter) == everything {
+		return all, err
+	}
+
+	return s.totals[period], err
 }
 
 // Unique refuses a day, as a store does.
@@ -222,6 +228,49 @@ func TestHostView(t *testing.T) {
 	}
 }
 
+// The view holds the counters of the requests its filter leaves out, those of every request less its own, with no
+// visits. Under the filter that counts every request, it holds nil.
+func TestHostViewLeftOut(t *testing.T) {
+	all := kvstore.Counts{HitBandwidth: 100, Hits: 50, PageBandwidth: 30, Pages: 20, Visits: 9}
+
+	for _, tc := range []struct {
+		filter Filter
+		totals kvstore.Counts
+		want   string
+	}{
+		{
+			Filter{},
+			kvstore.Counts{HitBandwidth: 60, Hits: 20, PageBandwidth: 25, Pages: 15, Visits: 4},
+			`{"bandwidth":40,"hits":30,"pages":5,"visits":null}`,
+		},
+		{
+			Filter{Audience: kvstore.AllAudiences, Kind: kvstore.FileKind, Status: kvstore.AllStatuses},
+			kvstore.Counts{HitBandwidth: 70, Hits: 30},
+			`{"bandwidth":30,"hits":20,"pages":20,"visits":null}`,
+		},
+		{Filter{Audience: kvstore.Bots}, all, `{"bandwidth":0,"hits":0,"pages":0,"visits":null}`},
+		{Filter{Audience: kvstore.AllAudiences, Status: kvstore.AllStatuses}, all, "null"},
+	} {
+		for period, text := range map[Period]string{
+			yearOf(base): "2000", monthOf(base): "2000-01", dayOf(base): "2000-01-01",
+		} {
+			store := &fixedStore{
+				all: map[string]kvstore.Counts{text: all}, hosts: []string{site},
+				totals: map[string]kvstore.Counts{text: tc.totals},
+			}
+
+			view, err := HostView(store, "Example.COM", period, tc.filter, 25, lastHour)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got, err := json.Marshal(view.LeftOut); err != nil || string(got) != tc.want {
+				t.Errorf("the filter %+v leaves out %s over %s, %v, want %s", tc.filter, got, text, err, tc.want)
+			}
+		}
+	}
+}
+
 // Returns how many of counters are not nil.
 func present(counters []*TimeCounters) int {
 	count := 0
@@ -236,7 +285,8 @@ func present(counters []*TimeCounters) int {
 }
 
 // The view of a year has its hours, days and months, a month's its hours and days, and a day's its hours, each up to
-// the moment's. Every read after the hosts' is of the host and the filter, and a series' is of the view's period.
+// the moment's. Every read after the hosts' is of the host and, but for the totals of every request, of the filter; a
+// series' is of the view's period.
 func TestHostViewSeries(t *testing.T) {
 	filter := Filter{Audience: kvstore.Bots, Kind: kvstore.PageKind, Status: kvstore.Errors}
 
@@ -264,6 +314,10 @@ func TestHostViewSeries(t *testing.T) {
 		}
 
 		for _, read := range store.asked[1:] {
+			if read == (storeRead{"Totals", site, tc.periodText, kvstore.Filter(everything), 0, 0}) {
+				continue
+			}
+
 			if read.host != site || read.filter != kvstore.Filter(filter) ||
 				read.method == "Series" && read.period != tc.periodText {
 				t.Errorf("the view of %s asked the store %+v, want it of %s under %+v, a series of the view's period",
@@ -338,8 +392,8 @@ func TestHostViewLists(t *testing.T) {
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
 	for place, read := range []string{
-		"hosts", "totals", "unique visitors", "hours", "clients", "days", "referrers", "status codes", "URLs",
-		"month's totals", "month's unique visitors",
+		"hosts", "totals", "unique visitors", "totals of every request", "hours", "clients", "days", "referrers",
+		"status codes", "URLs", "month's totals", "month's unique visitors",
 	} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site}}
 
@@ -359,7 +413,7 @@ func TestViewJSON(t *testing.T) {
 
 	want := `{"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
 		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"months":null,"period":"2000-01",` +
+		`"left_out":null,"months":null,"period":"2000-01",` +
 		`"ratios":{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
 		`"visits_per_unique_visitor":null},"referrers":null,` +
 		`"status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +

@@ -35,6 +35,9 @@ var (
 	statusNames   = []string{kvstore.AllStatuses: "all", kvstore.Correct: "correct", kvstore.Errors: "errors"}
 )
 
+// The filter that counts every request.
+var everything = Filter{Audience: kvstore.AllAudiences, Kind: kvstore.AllKinds, Status: kvstore.AllStatuses}
+
 var errBadFilter = errors.New("query: unknown filter value")
 
 // Filter is a store's filter, read and written by the names of its values.
