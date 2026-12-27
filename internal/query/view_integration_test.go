@@ -32,7 +32,7 @@ import (
 )
 
 // A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
-// counts a page in its totals and its hour, and leaves out the hours still to come.
+// counts a page in its totals, hour, day and month, and leaves out what is still to come.
 func TestViewOfStore(t *testing.T) {
 	db, err := kvstore.Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
 	if err != nil {
@@ -74,6 +74,10 @@ func TestViewOfStore(t *testing.T) {
 			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
 			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
 			{"the hour 18", view.Hours[18], "null"},
+			{"the day 1", view.Days[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
+			{"the day 2", view.Days[1], "null"},
+			{"the month 1", view.Months[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
+			{"the month 2", view.Months[1], "null"},
 			{"the totals", &view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 		} {
 			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {

@@ -38,19 +38,22 @@ type Store interface {
 	Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error)
 }
 
-// View is the host, the period and the filter of a report, its totals, and each hour of the day added up over the days
-// of the period. An hour still to come is nil unless it counts something.
+// View is the host, the period and the filter of a report, its totals, each hour of the day added up over the days of
+// the period, each day of a year or a month, and each month of a year. Days and Months are nil in a period that has
+// none. A month, a day or an hour still to come is nil unless it counts something.
 type View struct {
+	Days   []*TimeCounters   `json:"days"`
 	Filter Filter            `json:"filter"`
 	Host   string            `json:"host"`
 	Hours  [24]*TimeCounters `json:"hours"`
+	Months []*TimeCounters   `json:"months"`
 	Period Period            `json:"period"`
 	Totals TimeCounters      `json:"totals"`
 }
 
 // HostView returns the view of host over period under filter, as read at moment. The host is matched in any case, as
 // the store keeps it in lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in
-// every counter that applies, except in the hours still to come.
+// every counter that applies, except in what is still to come.
 func HostView(store Store, host string, period Period, filter Filter, moment Moment) (View, error) {
 	hosts, err := store.Hosts()
 	if err != nil {
@@ -62,17 +65,29 @@ func HostView(store Store, host string, period Period, filter Filter, moment Mom
 		return View{}, fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
 	}
 
-	counters, err := totals(store, name, period, filter)
-	if err != nil {
+	view := View{Filter: filter, Host: name, Period: period}
+
+	if view.Totals, err = totals(store, name, period, filter); err != nil {
 		return View{}, err
 	}
 
-	hourly, err := hours(store, name, period, filter, moment)
-	if err != nil {
+	if view.Hours, err = hours(store, name, period, filter, moment); err != nil {
 		return View{}, err
 	}
 
-	return View{Filter: filter, Host: name, Hours: hourly, Period: period, Totals: counters}, nil
+	if period.Day == 0 {
+		if view.Days, err = days(store, name, period, filter, moment); err != nil {
+			return View{}, err
+		}
+	}
+
+	if period.Month == 0 {
+		if view.Months, err = months(store, name, period, filter, moment); err != nil {
+			return View{}, err
+		}
+	}
+
+	return view, nil
 }
 
 // Returns the totals of host over period under filter.
@@ -82,6 +97,13 @@ func totals(store Store, host string, period Period, filter Filter) (TimeCounter
 		return TimeCounters{}, err
 	}
 
+	return periodCounters(store, host, period, filter, counts)
+}
+
+// Returns the counters of counts, those of host over period under filter, with the unique visitors where they apply.
+func periodCounters(
+	store Store, host string, period Period, filter Filter, counts kvstore.Counts,
+) (TimeCounters, error) {
 	counters := TimeCounters{Counters: filter.counters(counts)}
 
 	if filter.countsUnique(period) {
