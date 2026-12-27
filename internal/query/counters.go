@@ -19,10 +19,49 @@
 
 package query
 
+import "github.com/javierbeaumont/kirika/internal/kvstore"
+
 // Counters are the counters of anything counted. One that does not apply is nil, which JSON holds as null.
 type Counters struct {
 	Bandwidth int64  `json:"bandwidth"`
 	Hits      int64  `json:"hits"`
 	Pages     *int64 `json:"pages"`
 	Visits    *int64 `json:"visits"`
+}
+
+// TimeCounters are the counters of a period.
+type TimeCounters struct {
+	Counters
+
+	UniqueVisitors *int64 `json:"unique_visitors"`
+}
+
+// Returns the counters of counts that apply under f.
+func (f Filter) counters(counts kvstore.Counts) Counters {
+	counters := Counters{Bandwidth: counts.HitBandwidth, Hits: counts.Hits}
+
+	if f.countsPages() {
+		counters.Pages = &counts.Pages
+	}
+
+	if f.countsVisits() {
+		counters.Visits = &counts.Visits
+	}
+
+	return counters
+}
+
+// Reports whether pages apply under f: files have none.
+func (f Filter) countsPages() bool {
+	return f.Kind != kvstore.FileKind
+}
+
+// Reports whether unique visitors apply under f over period: only pages make them, and the store keeps them by month.
+func (f Filter) countsUnique(period Period) bool {
+	return f.countsPages() && period.Day == 0
+}
+
+// Reports whether visits apply under f: only correct pages make them.
+func (f Filter) countsVisits() bool {
+	return f.countsPages() && f.Status != kvstore.Errors
 }

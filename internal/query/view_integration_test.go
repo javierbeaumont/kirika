@@ -22,6 +22,7 @@
 package query
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -30,7 +31,8 @@ import (
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
-// A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request.
+// A view of a store holds the host in lowercase, as the store keeps it, whatever the case of the log and the request,
+// and counts a page in its totals.
 func TestViewOfStore(t *testing.T) {
 	db, err := kvstore.Open(filepath.Join(t.TempDir(), "kirika.db"), time.Second, "UTC")
 	if err != nil {
@@ -44,7 +46,10 @@ func TestViewOfStore(t *testing.T) {
 	}()
 
 	batch := db.NewBatch(kvstore.DefaultOptions())
-	batch.Apply(logparse.Event{Host: "EXAMPLE.com", Time: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)})
+	batch.Apply(logparse.Event{
+		ClientIP: "192.0.2.1", Host: "EXAMPLE.com", Path: "/", Size: 3, Status: 200,
+		Time: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC),
+	})
 
 	if _, _, err := db.Flush(batch); err != nil {
 		t.Fatal(err)
@@ -52,11 +57,21 @@ func TestViewOfStore(t *testing.T) {
 
 	err = db.View(func(snapshot *kvstore.Snapshot) error {
 		view, err := HostView(snapshot, "Example.COM", Period{Year: 2000}, Filter{})
-		if err == nil && view.Host != "example.com" {
-			t.Errorf("the view holds %+v, want the host example.com", view)
+		if err != nil {
+			return err
 		}
 
-		return err
+		if view.Host != "example.com" {
+			t.Errorf("the view holds the host %s, want example.com", view.Host)
+		}
+
+		const want = `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`
+
+		if got, err := json.Marshal(view.Totals); err != nil || string(got) != want {
+			t.Errorf("the totals of the view are %s, %v, want %s", got, err, want)
+		}
+
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

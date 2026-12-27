@@ -24,7 +24,40 @@ package query
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
+
+// Files have no pages, files and errors have no visits, and a counter that applies is 0 when nothing is counted.
+func TestCounters(t *testing.T) {
+	const (
+		every    = `{"bandwidth":1,"hits":2,"pages":4,"visits":5}`
+		noPages  = `{"bandwidth":1,"hits":2,"pages":null,"visits":null}`
+		noVisits = `{"bandwidth":1,"hits":2,"pages":4,"visits":null}`
+	)
+
+	counts := kvstore.Counts{HitBandwidth: 1, Hits: 2, PageBandwidth: 3, Pages: 4, Visits: 5}
+
+	for _, tc := range []struct {
+		filter Filter
+		counts kvstore.Counts
+		want   string
+	}{
+		{Filter{}, counts, every},
+		{Filter{}, kvstore.Counts{}, `{"bandwidth":0,"hits":0,"pages":0,"visits":0}`},
+		{Filter{Audience: kvstore.Bots}, counts, every},
+		{Filter{Kind: kvstore.FileKind}, counts, noPages},
+		{Filter{Kind: kvstore.FileKind, Status: kvstore.Errors}, counts, noPages},
+		{Filter{Kind: kvstore.PageKind}, counts, every},
+		{Filter{Status: kvstore.AllStatuses}, counts, every},
+		{Filter{Status: kvstore.Errors}, counts, noVisits},
+	} {
+		got, err := json.Marshal(tc.filter.counters(tc.counts))
+		if err != nil || string(got) != tc.want {
+			t.Errorf("counters of %+v under %+v are %s, %v, want %s", tc.counts, tc.filter, got, err, tc.want)
+		}
+	}
+}
 
 // Counters in JSON hold every counter by its name, and null for one that does not apply.
 func TestCountersJSON(t *testing.T) {

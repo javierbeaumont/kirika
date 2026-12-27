@@ -33,17 +33,21 @@ var ErrUnknownHost = errors.New("query: unknown host")
 // Store is what HostView reads of a store.
 type Store interface {
 	Hosts() ([]kvstore.Host, error)
+	Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error)
+	Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error)
 }
 
-// View is the host, the period and the filter of a report.
+// View is the host, the period and the filter of a report, and its totals.
 type View struct {
-	Filter Filter `json:"filter"`
-	Host   string `json:"host"`
-	Period Period `json:"period"`
+	Filter Filter       `json:"filter"`
+	Host   string       `json:"host"`
+	Period Period       `json:"period"`
+	Totals TimeCounters `json:"totals"`
 }
 
 // HostView returns the view of host over period under filter. The host is matched in any case, as the store keeps it in
-// lowercase; one the store has no data of is ErrUnknownHost.
+// lowercase; one the store has no data of is ErrUnknownHost, and one with none in period has 0 in every counter that
+// applies.
 func HostView(store Store, host string, period Period, filter Filter) (View, error) {
 	hosts, err := store.Hosts()
 	if err != nil {
@@ -55,5 +59,31 @@ func HostView(store Store, host string, period Period, filter Filter) (View, err
 		return View{}, fmt.Errorf("%w: %s", ErrUnknownHost, echoed(host))
 	}
 
-	return View{Filter: filter, Host: name, Period: period}, nil
+	counters, err := totals(store, name, period, filter)
+	if err != nil {
+		return View{}, err
+	}
+
+	return View{Filter: filter, Host: name, Period: period, Totals: counters}, nil
+}
+
+// Returns the totals of host over period under filter.
+func totals(store Store, host string, period Period, filter Filter) (TimeCounters, error) {
+	counts, err := store.Totals(host, period.String(), kvstore.Filter(filter))
+	if err != nil {
+		return TimeCounters{}, err
+	}
+
+	counters := TimeCounters{Counters: filter.counters(counts)}
+
+	if filter.countsUnique(period) {
+		unique, err := store.Unique(period.String(), kvstore.Filter(filter), host)
+		if err != nil {
+			return TimeCounters{}, err
+		}
+
+		counters.UniqueVisitors = new(int64(unique))
+	}
+
+	return counters, nil
 }
