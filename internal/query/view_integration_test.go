@@ -142,6 +142,11 @@ func TestOverviewOfStore(t *testing.T) {
 			want string
 		}{
 			{
+				"the hosts", view.Hosts.Rows,
+				`[{"key":"example.com","bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1},` +
+					`{"key":"example.org","bandwidth":5,"hits":1,"pages":1,"visits":1,"unique_visitors":1}]`,
+			},
+			{
 				"the clients", view.Clients.Rows,
 				`[{"key":"unknown","bandwidth":8,"hits":2,"pages":2}]`,
 			},

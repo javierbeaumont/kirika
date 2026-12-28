@@ -143,7 +143,7 @@ func TestPageRowsPastShortList(t *testing.T) {
 func TestPageRowsMemory(t *testing.T) {
 	const (
 		count = 200000
-		most  = 5 << 20 // bytes, two fifths of what the rows alone take
+		most  = 5 << 20 // bytes, a third of what the rows alone take
 	)
 
 	read := alternating(count)

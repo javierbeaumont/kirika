@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -66,6 +67,8 @@ type fixedStore struct {
 	days       []kvstore.TimePoint
 	failing    int
 	hosts      []string                                       // with data on every day
+	hostTotals map[string]kvstore.Counts                      // by host, instead of those in totals
+	hostUnique map[string]uint64                              // by host read alone, instead of those in unique
 	hostValues map[string]map[kvstore.Dimension][]valueCounts // by host, instead of those in values
 	hours      []kvstore.TimePoint
 	others     []kvstore.Host
@@ -158,6 +161,10 @@ func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore
 		return all, err
 	}
 
+	if counts, ok := s.hostTotals[host]; ok {
+		return counts, err
+	}
+
 	return s.totals[period], err
 }
 
@@ -166,6 +173,10 @@ func (s *fixedStore) Unique(period string, filter kvstore.Filter, hosts ...strin
 	err := s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0, readDimensions{}})
 	if len(period) == len(dayLayout) {
 		return 0, errors.New("unique visitors of a day")
+	}
+
+	if unique, ok := s.hostUnique[strings.Join(hosts, " ")]; ok {
+		return unique, err
 	}
 
 	return s.unique[period], err
@@ -209,8 +220,8 @@ func TestHostViewRefusesRows(t *testing.T) {
 	}
 }
 
-// HostView matches the host in any case, and its view holds the period and the filter it is given and their totals and
-// ratios. Only a year or a month of anything but files has unique visitors.
+// HostView matches the host in any case. Its view holds the period and the filter it is given, their totals and ratios,
+// and no list of hosts. Only a year or a month of anything but files has unique visitors.
 func TestHostView(t *testing.T) {
 	const (
 		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5}`
@@ -251,9 +262,9 @@ func TestHostView(t *testing.T) {
 		}
 
 		got, err := HostView(store, "Example.COM", tc.period, tc.filter, 25, lastHour)
-		if err != nil || got.Filter != tc.filter || got.Period != tc.period {
-			t.Errorf("HostView over %s under %+v = %+v, %v, want the same period and filter", tc.periodText, tc.filter,
-				got, err)
+		if err != nil || got.Filter != tc.filter || got.Period != tc.period || got.Hosts != nil {
+			t.Errorf("HostView over %s under %+v = %+v, %v, want the same period and filter, and no hosts",
+				tc.periodText, tc.filter, got, err)
 		}
 
 		if text, err := json.Marshal(got.Host); err != nil || string(text) != `"`+site+`"` {
@@ -637,7 +648,7 @@ func TestOverview(t *testing.T) {
 // is of the filter. It holds nothing left out under the filter that counts every request.
 func TestOverviewFilter(t *testing.T) {
 	for _, filter := range []Filter{{Audience: kvstore.Bots, Status: kvstore.Errors}, everything} {
-		store := &fixedStore{hosts: []string{site}}
+		store := &fixedStore{hosts: []string{site}, totals: map[string]kvstore.Counts{"2000": {Hits: 1}}}
 
 		view, err := Overview(store, yearOf(base), filter, 25, lastHour)
 		if err != nil || view.Filter != filter || (view.Totals.Visits != nil) != (filter == everything) ||
@@ -646,8 +657,53 @@ func TestOverviewFilter(t *testing.T) {
 		}
 
 		for place, read := range store.asked[1:] {
-			if everyRequest := place == 2; read.filter != kvstore.Filter(filter) && !everyRequest {
+			if everyRequest := place == 3; read.filter != kvstore.Filter(filter) && !everyRequest {
 				t.Errorf("the overview under %+v asked the store %+v", filter, read)
+			}
+		}
+	}
+}
+
+// Overview has the first of its hosts and the total of them all, over a day too. Each host has its unique visitors, but
+// not over a day.
+func TestOverviewHosts(t *testing.T) {
+	const (
+		hosts = `{"sort":"pages","dir":"desc","limit":2,"offset":0,"row_count":3,"rows":[` +
+			`{"key":"example.org","bandwidth":20,"hits":9,"pages":8,"visits":4<unique 6>},` +
+			`{"key":"example.com","bandwidth":10,"hits":5,"pages":3,"visits":2<unique 1>}],` +
+			`"total":{"bandwidth":31,"hits":15,"pages":12,"visits":7}}`
+		totals = `{"bandwidth":31,"hits":15,"pages":12,"visits":7<unique 5>}`
+	)
+
+	for period, unique := range map[Period]string{
+		yearOf(base): `,"unique_visitors":$1`, monthOf(base): `,"unique_visitors":$1`, dayOf(base): "",
+	} {
+		store := &fixedStore{
+			hosts: []string{site, "example.net", "example.org"},
+			hostTotals: map[string]kvstore.Counts{
+				site:          {HitBandwidth: 10, Hits: 5, Pages: 3, Visits: 2},
+				"example.net": {HitBandwidth: 1, Hits: 1, Pages: 1, Visits: 1},
+				"example.org": {HitBandwidth: 20, Hits: 9, Pages: 8, Visits: 4},
+			},
+			hostUnique: map[string]uint64{site: 1, "example.org": 6},
+			unique:     map[string]uint64{period.String(): 5},
+		}
+
+		view, err := Overview(store, period, Filter{}, 2, lastHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		marker := regexp.MustCompile("<unique (.)>")
+
+		for _, part := range []struct {
+			name string
+			got  any
+			want string
+		}{{"hosts", view.Hosts, hosts}, {"totals", view.Totals, totals}} {
+			want := marker.ReplaceAllString(part.want, unique)
+			if got, err := json.Marshal(part.got); err != nil || string(got) != want {
+				t.Errorf("the %s of the overview of %s are %s, %v, want %s", part.name, period, got, err, want)
 			}
 		}
 	}
@@ -860,6 +916,7 @@ func TestOverviewOfNoHosts(t *testing.T) {
 	}{
 		{"totals", view.Totals, totals},
 		{"origin", view.Origin, `{"direct":` + none + `,"own_pages":` + none + `}`},
+		{"hits and rows of the hosts", []any{view.Hosts.Total.Hits, view.Hosts.RowCount}, "[0,0]"},
 		{"hits and rows of the referrers", []any{view.Referrers.Total.Hits, view.Referrers.RowCount}, "[0,0]"},
 		{"hits and rows of the URLs", []any{view.URLs.Total.Hits, view.URLs.RowCount}, "[0,0]"},
 	} {
@@ -886,13 +943,16 @@ func TestOverviewRefusesRows(t *testing.T) {
 // Overview returns the failure of any of its reads of the store as it is, and no view.
 func TestOverviewFails(t *testing.T) {
 	for place, read := range []string{
-		"hosts", "totals", "second host's totals", "unique visitors", "totals of every request",
-		"second host's totals of every request", "hours", "second host's hours", "clients", "second host's clients",
-		"status codes", "second host's status codes", "referrers", "URLs", "second host's URLs", "days",
-		"second host's days", "first month's totals", "second host's first month's totals",
-		"first month's unique visitors",
+		"hosts", "totals", "second host's totals", "first host's unique visitors", "second host's unique visitors",
+		"unique visitors", "totals of every request", "second host's totals of every request", "hours",
+		"second host's hours", "clients", "second host's clients", "status codes", "second host's status codes",
+		"referrers", "URLs", "second host's URLs", "days", "second host's days", "first month's totals",
+		"second host's first month's totals", "first month's unique visitors",
 	} {
-		store := &fixedStore{failing: place + 1, hosts: []string{site, "example.org"}}
+		store := &fixedStore{
+			failing: place + 1, hosts: []string{site, "example.org"},
+			totals: map[string]kvstore.Counts{"2000": {Hits: 1}},
+		}
 
 		got, err := Overview(store, yearOf(base), Filter{}, 25, lastHour)
 		if err != errStore || !reflect.DeepEqual(got, View{}) || len(store.asked) != place+1 {
@@ -920,14 +980,16 @@ func TestViewJSON(t *testing.T) {
 		{
 			View{
 				Averages: Averages{Daily: TimeAverages{Hits: new(float64(1))}}, Clients: &List{},
-				Days: []*TimeCounters{nil}, Host: new(site), LeftOut: &Counters{}, Months: []*TimeCounters{nil},
-				Origin: &Origin{}, Period: yearOf(base), Ratios: Ratios{HitsPerVisit: new(float64(2))},
+				Days: []*TimeCounters{nil}, Host: new(site), Hosts: &List{}, LeftOut: &Counters{},
+				Months: []*TimeCounters{nil}, Origin: &Origin{}, Period: yearOf(base),
+				Ratios:    Ratios{HitsPerVisit: new(float64(2))},
 				Referrers: &List{}, Status: &List{}, URLs: &List{},
 			},
 			`{"averages":{"daily":{"hits":1}},"clients":` + list + `,"days":[null],` + filter +
-				`,"host":"example.com",` + hours + `,"left_out":` + counters + `,"months":[null],"origin":{"direct":` +
-				counters + `,"own_pages":` + counters + `},"period":"2000","ratios":{"hits_per_visit":2},"referrers":` +
-				list + `,"status":` + list + `,"totals":` + counters + `,"urls":` + list + `}`,
+				`,"host":"example.com","hosts":` + list + `,` + hours + `,"left_out":` + counters +
+				`,"months":[null],"origin":{"direct":` + counters + `,"own_pages":` + counters +
+				`},"period":"2000","ratios":{"hits_per_visit":2},"referrers":` + list + `,"status":` + list +
+				`,"totals":` + counters + `,"urls":` + list + `}`,
 		},
 	} {
 		if got, err := json.Marshal(tc.view); err != nil || string(got) != tc.want {

@@ -179,6 +179,82 @@ func TestStatusCodesOfFiles(t *testing.T) {
 	}
 }
 
+// The first hosts have the most pages, ties by hits and then by name. A host that counts nothing is no row, and one
+// with only bytes is. The total is that of every host. The unique visitors are read only for the rows, and only where
+// they apply. Every read is of the period and the filter.
+func TestFirstHosts(t *testing.T) {
+	hosts := []string{"a", "b", "c", "d", "e", "f"}
+	store := &fixedStore{
+		hostTotals: map[string]kvstore.Counts{
+			"a": {HitBandwidth: 1, Hits: 5, Pages: 1, Visits: 1},
+			"b": {},
+			"f": {HitBandwidth: 16},
+			"c": {HitBandwidth: 2, Hits: 3, Pages: 2, Visits: 1},
+			"d": {HitBandwidth: 4, Hits: 3, Pages: 2, Visits: 2},
+			"e": {HitBandwidth: 8, Hits: 4, Pages: 2},
+		},
+		hostUnique: map[string]uint64{"a": 1, "c": 3, "d": 4, "e": 5, "f": 6},
+	}
+
+	for _, tc := range []struct {
+		filter      Filter
+		limit       int
+		rows, total string
+		unique      string // the hosts whose unique visitors are read
+	}{
+		{
+			Filter{},
+			3,
+			`{"key":"e","bandwidth":8,"hits":4,"pages":2,"visits":0,"unique_visitors":5},` +
+				`{"key":"c","bandwidth":2,"hits":3,"pages":2,"visits":1,"unique_visitors":3},` +
+				`{"key":"d","bandwidth":4,"hits":3,"pages":2,"visits":2,"unique_visitors":4}`,
+			`{"bandwidth":31,"hits":15,"pages":7,"visits":4}`, "ecd",
+		},
+		{
+			Filter{Status: kvstore.Errors},
+			1, `{"key":"e","bandwidth":8,"hits":4,"pages":2,"unique_visitors":5}`,
+			`{"bandwidth":31,"hits":15,"pages":7}`, "e",
+		},
+		{
+			Filter{Kind: kvstore.FileKind},
+			9,
+			`{"key":"a","bandwidth":1,"hits":5},{"key":"e","bandwidth":8,"hits":4},` +
+				`{"key":"c","bandwidth":2,"hits":3},{"key":"d","bandwidth":4,"hits":3},` +
+				`{"key":"f","bandwidth":16,"hits":0}`,
+			`{"bandwidth":31,"hits":15}`, "",
+		},
+	} {
+		store.asked = nil
+
+		list, counted, err := firstHosts(store, hosts, monthOf(base), tc.filter, tc.limit)
+		if want := (kvstore.Counts{HitBandwidth: 31, Hits: 15, Pages: 7, Visits: 4}); err != nil || counted != want {
+			t.Fatalf("the first hosts under %+v count %+v, %v, want %+v", tc.filter, counted, err, want)
+		}
+
+		want := fmt.Sprintf(`{"sort":"pages","dir":"desc","limit":%d,"offset":0,"row_count":5,"rows":[%s],"total":%s}`,
+			tc.limit, tc.rows, tc.total)
+		if got, err := json.Marshal(list); err != nil || string(got) != want {
+			t.Errorf("the first hosts under %+v are %s, %v, want %s", tc.filter, got, err, want)
+		}
+
+		unique := ""
+
+		for _, read := range store.asked {
+			if read.method == "Unique" {
+				unique += read.host
+			}
+
+			if read.period != "2000-01" || read.filter != kvstore.Filter(tc.filter) {
+				t.Errorf("the first hosts under %+v asked the store %+v", tc.filter, read)
+			}
+		}
+
+		if unique != tc.unique {
+			t.Errorf("the first hosts under %+v read the unique visitors of %q, want %q", tc.filter, unique, tc.unique)
+		}
+	}
+}
+
 // The first page of the referrers or the URLs has the rows with the most pages, ties by hits and then by key, at most
 // as many as asked. Its total and its row count are those of every row. Only the URLs have entries and exits.
 func TestFirstPage(t *testing.T) {
@@ -655,6 +731,19 @@ func TestFirstPageFails(t *testing.T) {
 	got, counted, err := firstPage(store, []string{site}, monthOf(base), Filter{}, "urls", breakdown, 1)
 	if err != errStore || got != nil || !reflect.DeepEqual(counted, readCounts{}) {
 		t.Errorf("a first page whose read fails = %+v, %+v, %v, want only %v", got, counted, err, errStore)
+	}
+}
+
+// A failed read of the hosts' totals or unique visitors gives its error, no list and no counts.
+func TestFirstHostsFails(t *testing.T) {
+	for failing := 1; failing <= 2; failing++ {
+		store := &fixedStore{failing: failing, totals: map[string]kvstore.Counts{"2000-01": {Hits: 1}}}
+
+		got, counted, err := firstHosts(store, []string{site}, monthOf(base), Filter{}, 1)
+		if err != errStore || got != nil || counted != (kvstore.Counts{}) {
+			t.Errorf("the first hosts when read %d fails = %+v, %+v, %v, want only %v", failing, got, counted, err,
+				errStore)
+		}
 	}
 }
 

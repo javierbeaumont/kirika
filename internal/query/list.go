@@ -35,12 +35,13 @@ var listDimensions = map[string][]kvstore.Dimension{
 }
 
 // ListCounters are what a row of a list or its total counts. Entries and Exits are the visits that began and that ended
-// at a URL. An open visit has no exit yet.
+// at a URL. An open visit has no exit yet. Only the row of a host has UniqueVisitors.
 type ListCounters struct {
 	Counters
 
-	Entries *int64 `json:"entries,omitempty"`
-	Exits   *int64 `json:"exits,omitempty"`
+	Entries        *int64 `json:"entries,omitempty"`
+	Exits          *int64 `json:"exits,omitempty"`
+	UniqueVisitors *int64 `json:"unique_visitors,omitempty"`
 }
 
 // Row is a value of a list with its counters and, only among the URLs of every host, its host.
@@ -131,6 +132,50 @@ func statusCodes(store Store, hosts []string, period Period, filter Filter, tota
 	}
 
 	return wholeList("status", rows, filter.listCounters(totals)), nil
+}
+
+// Returns the first of hosts over period under filter, at most limit in the default order, and what all hosts count.
+// The unique visitors are read only for the rows returned.
+func firstHosts(
+	store Store, hosts []string, period Period, filter Filter, limit int,
+) (list *List, counted kvstore.Counts, err error) {
+	read := func(yield func(row Row)) error {
+		var sum kvstore.Counts
+
+		for _, host := range hosts {
+			counts, err := store.Totals(host, period.String(), kvstore.Filter(filter))
+			if err != nil {
+				return err
+			}
+
+			sum.Add(counts)
+
+			if counts != (kvstore.Counts{}) {
+				yield(Row{Key: host, Counters: filter.counters(counts)})
+			}
+		}
+
+		counted = sum
+
+		return nil
+	}
+
+	orders, page := defaultOrders["hosts"], Page{Limit: limit}
+
+	rows, count, err := pageRows(read, orders, page)
+	if err != nil {
+		return nil, kvstore.Counts{}, err
+	}
+
+	for place, row := range rows {
+		if rows[place].UniqueVisitors, err = uniqueVisitors(store, period, filter, row.Key); err != nil {
+			return nil, kvstore.Counts{}, err
+		}
+	}
+
+	total := ListCounters{Counters: filter.counters(counted)}
+
+	return &List{Order: orders[0], Page: page, RowCount: count, Rows: rows, Total: total}, counted, nil
 }
 
 // Returns the first page of the list called name of hosts over period under filter, at most limit rows in its default
