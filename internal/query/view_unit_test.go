@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
@@ -64,8 +65,9 @@ type fixedStore struct {
 	asked   []storeRead
 	days    []kvstore.TimePoint
 	failing int
-	hosts   []string
+	hosts   []string // with data on every day
 	hours   []kvstore.TimePoint
+	others  []kvstore.Host
 	totals  map[string]kvstore.Counts // by period
 	unique  map[string]uint64         // by period
 	values  map[kvstore.Dimension][]valueCounts
@@ -123,10 +125,10 @@ func (s *fixedStore) Breakdown(
 func (s *fixedStore) Hosts() ([]kvstore.Host, error) {
 	hosts := make([]kvstore.Host, len(s.hosts))
 	for place, name := range s.hosts {
-		hosts[place].Name = name
+		hosts[place] = kvstore.Host{Name: name, First: "0000-01-01", Last: "9999-12-31"}
 	}
 
-	return hosts, s.ask(storeRead{method: "Hosts"})
+	return append(hosts, s.others...), s.ask(storeRead{method: "Hosts"})
 }
 
 func (s *fixedStore) Series(
@@ -238,9 +240,13 @@ func TestHostView(t *testing.T) {
 		}
 
 		got, err := HostView(store, "Example.COM", tc.period, tc.filter, 25, lastHour)
-		if err != nil || got.Filter != tc.filter || got.Host != site || got.Period != tc.period {
-			t.Errorf("HostView of Example.COM over %s under %+v = %+v, %v, want %s and the same period and filter",
-				tc.periodText, tc.filter, got, err, site)
+		if err != nil || got.Filter != tc.filter || got.Period != tc.period {
+			t.Errorf("HostView over %s under %+v = %+v, %v, want the same period and filter", tc.periodText, tc.filter,
+				got, err)
+		}
+
+		if text, err := json.Marshal(got.Host); err != nil || string(text) != `"`+site+`"` {
+			t.Errorf("HostView of Example.COM is of %s, %v, want %s", text, err, site)
 		}
 
 		if text, err := json.Marshal(got.Totals); err != nil || string(text) != tc.want {
@@ -532,15 +538,180 @@ func TestHostViewLists(t *testing.T) {
 
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
-	for place, read := range []string{
-		"hosts", "totals", "unique visitors", "totals of every request", "hours", "clients", "days", "referrers",
-		"status codes", "URLs", "month's totals", "month's unique visitors",
+	for place, read := range map[int]string{
+		1: "hosts", 2: "totals", 3: "unique visitors", 4: "totals of every request", 5: "hours", 6: "days",
+		7: "first month's totals", 8: "first month's unique visitors", 20: "clients", 21: "referrers",
+		22: "status codes", 23: "URLs",
 	} {
-		store := &fixedStore{failing: place + 1, hosts: []string{site}}
+		store := &fixedStore{failing: place, hosts: []string{site}}
 
 		got, err := HostView(store, site, yearOf(base), Filter{}, 25, lastHour)
-		if err != errStore || !reflect.DeepEqual(got, View{}) {
-			t.Errorf("HostView when the read of the %s fails = %+v, %v, want only %v", read, got, err, errStore)
+		if err != errStore || !reflect.DeepEqual(got, View{}) || len(store.asked) != place {
+			t.Errorf("HostView when the read of the %s fails = %+v, %v after %d reads, want no view and %v after %d",
+				read, got, err, len(store.asked), errStore, place)
+		}
+	}
+}
+
+// Overview adds up the counters of every host in its totals, what its filter leaves out and its series, and takes its
+// ratios and averages from the sums. Its unique visitors are those of all the hosts in one read. It has no host, origin
+// or lists. It reads one host as often as the other.
+func TestOverview(t *testing.T) {
+	const (
+		all    = `{"bandwidth":8,"hits":12,"pages":10,"visits":null}`
+		each   = `{"bandwidth":2,"hits":4,"pages":8,"visits":10,"unique_visitors":null}`
+		unique = `{"bandwidth":2,"hits":4,"pages":8,"visits":10,"unique_visitors":7}`
+	)
+
+	counts := kvstore.Counts{HitBandwidth: 1, Hits: 2, PageBandwidth: 3, Pages: 4, Visits: 5}
+
+	for _, tc := range []struct {
+		period                    Period
+		periodText                string
+		totals, day, daily, month string
+	}{
+		{yearOf(base), "2000", unique, "[" + each + "]", "4", "[" + unique + "]"},
+		{monthOf(base), "2000-01", unique, "[" + each + "]", "4", "null"},
+		{dayOf(base), "2000-01-01", each, "null", "null", "null"},
+	} {
+		store := &fixedStore{
+			all:  map[string]kvstore.Counts{tc.periodText: {HitBandwidth: 5, Hits: 8, Pages: 9, Visits: 5}},
+			days: []kvstore.TimePoint{dayPoint(monthOf(base), 0, counts)}, hosts: []string{site, "example.org"},
+			hours:  []kvstore.TimePoint{hourPoint(0, counts)},
+			totals: map[string]kvstore.Counts{tc.periodText: counts, "2000-01": counts},
+			unique: map[string]uint64{tc.periodText: 7, "2000-01": 7},
+		}
+
+		view, err := Overview(store, tc.period, Filter{}, lastHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, part := range []struct {
+			name string
+			got  any
+			want string
+		}{
+			{"filter", view.Filter, `{"audience":"humans","kind":"all","status":"correct"}`},
+			{"period", view.Period, `"` + tc.periodText + `"`},
+			{"totals", view.Totals, tc.totals},
+			{"traffic left out", view.LeftOut, all},
+			{"hits per visit", view.Ratios.HitsPerVisit, "0.4"},
+			{"hour 0", view.Hours[0], each},
+			{"hour 23", view.Hours[23], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
+			{"day 1", view.Days[:min(1, len(view.Days))], tc.day},
+			{"hits of a day on average", view.Averages.Daily.Hits, tc.daily},
+			{"month 1", view.Months[:min(1, len(view.Months))], tc.month},
+			{
+				"host, origin and lists",
+				[]any{view.Host, view.Origin, view.Clients, view.Referrers, view.Status, view.URLs},
+				"[null,null,null,null,null,null]",
+			},
+		} {
+			if got, err := json.Marshal(part.got); err != nil || string(got) != part.want {
+				t.Errorf("the overview of %s has the %s %s, %v, want %s", tc.periodText, part.name, got, err, part.want)
+			}
+		}
+
+		reads := map[string]int{} // of each host
+		for _, read := range store.asked[1:] {
+			reads[read.host]++
+		}
+
+		together := reads[site+" example.org"]
+		if reads[site] != reads["example.org"] || reads[site]*2+together != len(store.asked)-1 {
+			t.Errorf("the overview of %s read %v times each host, want both as often", tc.periodText, reads)
+		}
+	}
+}
+
+// Overview counts under its filter: the totals of errors have no visits, and every read but the totals of every request
+// is of the filter. It holds nothing left out under the filter that counts every request.
+func TestOverviewFilter(t *testing.T) {
+	for _, filter := range []Filter{{Audience: kvstore.Bots, Status: kvstore.Errors}, everything} {
+		store := &fixedStore{hosts: []string{site}}
+
+		view, err := Overview(store, yearOf(base), filter, lastHour)
+		if err != nil || view.Filter != filter || (view.Totals.Visits != nil) != (filter == everything) ||
+			(view.LeftOut == nil) != (filter == everything) {
+			t.Errorf("Overview under %+v = %+v, %v, want its filter, and only what applies under it", filter, view, err)
+		}
+
+		for place, read := range store.asked[1:] {
+			if everyRequest := place == 2; read.filter != kvstore.Filter(filter) && !everyRequest {
+				t.Errorf("the overview under %+v asked the store %+v", filter, read)
+			}
+		}
+	}
+}
+
+// Overview reads only the hosts whose span from first to last day meets its period.
+func TestOverviewHostsOfPeriod(t *testing.T) {
+	var (
+		dayBefore  = base.AddDate(0, 0, -1)
+		monthAfter = base.AddDate(0, 1, 0)
+		yearAfter  = base.AddDate(1, 0, 0)
+	)
+
+	for _, tc := range []struct {
+		period      Period
+		first, last time.Time
+		want        bool
+	}{
+		{yearOf(base), dayBefore, dayBefore, false},
+		{yearOf(base), dayBefore, base, true},
+		{yearOf(base), dayBefore, yearAfter, true},
+		{yearOf(base), monthAfter, monthAfter, true},
+		{yearOf(base), yearAfter, yearAfter, false},
+		{monthOf(base), dayBefore, dayBefore, false},
+		{monthOf(base), base, base, true},
+		{monthOf(base), monthAfter, monthAfter, false},
+		{dayOf(base), dayBefore, dayBefore, false},
+		{dayOf(base), base, monthAfter, true},
+		{dayOf(base), monthAfter, monthAfter, false},
+	} {
+		store := &fixedStore{others: []kvstore.Host{
+			{Name: site, First: dayOf(tc.first).String(), Last: dayOf(tc.last).String()},
+		}}
+
+		if _, err := Overview(store, tc.period, Filter{}, lastHour); err != nil {
+			t.Fatal(err)
+		}
+
+		got := slices.ContainsFunc(store.asked, func(read storeRead) bool { return read.host == site })
+		if got != tc.want {
+			t.Errorf("the overview of %s reads a host with data from %s to %s: %t, want %t", tc.period,
+				dayOf(tc.first), dayOf(tc.last), got, tc.want)
+		}
+	}
+}
+
+// Overview of a store with no hosts has zeros.
+func TestOverviewOfNoHosts(t *testing.T) {
+	view, err := Overview(&fixedStore{}, monthOf(base), Filter{}, lastHour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":0}`
+	if got, err := json.Marshal(view.Totals); err != nil || string(got) != want {
+		t.Errorf("the totals of a store with no hosts are %s, %v, want %s", got, err, want)
+	}
+}
+
+// Overview returns the failure of any of its reads of the store as it is, and no view.
+func TestOverviewFails(t *testing.T) {
+	for place, read := range []string{
+		"hosts", "totals", "second host's totals", "unique visitors", "totals of every request",
+		"second host's totals of every request", "hours", "second host's hours", "days", "second host's days",
+		"first month's totals", "second host's first month's totals", "first month's unique visitors",
+	} {
+		store := &fixedStore{failing: place + 1, hosts: []string{site, "example.org"}}
+
+		got, err := Overview(store, yearOf(base), Filter{}, lastHour)
+		if err != errStore || !reflect.DeepEqual(got, View{}) || len(store.asked) != place+1 {
+			t.Errorf("Overview when the read of the %s fails = %+v, %v after %d reads, want no view and %v after %d",
+				read, got, err, len(store.asked), errStore, place+1)
 		}
 	}
 }
@@ -548,7 +719,7 @@ func TestHostViewFails(t *testing.T) {
 // A view in JSON holds each of its parts by name, and null for a list, a series or an hour left out.
 func TestViewJSON(t *testing.T) {
 	view := View{
-		Host: site, Period: monthOf(base), Status: &List{RowCount: 2},
+		Host: new(site), Period: monthOf(base), Status: &List{RowCount: 2},
 		Totals: TimeCounters{UniqueVisitors: new(int64(1))},
 	}
 

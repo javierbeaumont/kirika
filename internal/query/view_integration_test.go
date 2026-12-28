@@ -77,15 +77,12 @@ func TestViewOfStore(t *testing.T) {
 			return err
 		}
 
-		if view.Host != "example.com" {
-			t.Errorf("the view holds the host %s, want example.com", view.Host)
-		}
-
 		for _, tc := range []struct {
 			name string
 			got  any
 			want string
 		}{
+			{"the host", view.Host, `"example.com"`},
 			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
 			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
 			{"the hour 18", view.Hours[18], "null"},
@@ -106,6 +103,44 @@ func TestViewOfStore(t *testing.T) {
 		} {
 			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {
 				t.Errorf("%s of the view: %s, %v, want %s", tc.name, got, err, tc.want)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The overview of a store adds up its hosts. A client with a visit to each of two is one unique visitor, in the totals
+// and in the month.
+func TestOverviewOfStore(t *testing.T) {
+	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	db := storeOf(t,
+		logparse.Event{ClientIP: "192.0.2.1", Host: "example.com", Path: "/", Size: 3, Status: 200, Time: now},
+		logparse.Event{ClientIP: "192.0.2.1", Host: "example.org", Path: "/", Size: 5, Status: 200, Time: now},
+	)
+
+	err := db.View(func(snapshot *kvstore.Snapshot) error {
+		view, err := Overview(snapshot, Period{Year: 2000}, Filter{}, MomentOf(now, db.Location()))
+		if err != nil {
+			return err
+		}
+
+		for _, tc := range []struct {
+			name string
+			got  *TimeCounters
+			want string
+		}{
+			{"the totals", &view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
+			{"the month 1", view.Months[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
+			{"the day 1", view.Days[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
+			{"the hour 0", view.Hours[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
+		} {
+			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {
+				t.Errorf("%s of the overview: %s, %v, want %s", tc.name, got, err, tc.want)
 			}
 		}
 

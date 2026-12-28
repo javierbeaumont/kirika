@@ -30,7 +30,7 @@ import (
 // ErrUnknownHost is the error of a host the store has no data of.
 var ErrUnknownHost = errors.New("query: unknown host")
 
-// Store is what HostView and HostList read of a store, which must not change between their reads.
+// Store is what HostList, HostView and Overview read of a store, which must not change between their reads.
 type Store interface {
 	Breakdown(
 		host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
@@ -45,15 +45,15 @@ type Store interface {
 // View is the host, the period and the filter of a report, its totals, ratios and averages, what the filter leaves out,
 // each hour of the day added up over the days of the period, each day of a year or a month, each month of a year, the
 // origin of the traffic of a year or a month, and the lists of either: the kinds of client and the status codes, whole,
-// and the first rows of the URLs and the external referrers. What a period does not have is nil, as is LeftOut under
-// the filter that counts every request; in Ratios and Averages, only the values can be nil. A month, a day or an hour
-// still to come is nil unless it counts something.
+// and the first rows of the URLs and the external referrers. A view of every host has nil for the host, the origin and
+// the lists. What a period does not have is nil, as is LeftOut under the filter that counts every request; in Ratios
+// and Averages, only the values can be nil. A month, a day or an hour still to come is nil unless it counts something.
 type View struct {
 	Averages  Averages          `json:"averages"`
 	Clients   *List             `json:"clients"`
 	Days      []*TimeCounters   `json:"days"`
 	Filter    Filter            `json:"filter"`
-	Host      string            `json:"host"`
+	Host      *string           `json:"host"`
 	Hours     [24]*TimeCounters `json:"hours"`
 	LeftOut   *Counters         `json:"left_out"`
 	Months    []*TimeCounters   `json:"months"`
@@ -80,33 +80,15 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 		return View{}, err
 	}
 
-	view := View{Filter: filter, Host: name, Period: period}
-
-	totals, err := store.Totals(name, period.String(), kvstore.Filter(filter))
+	view, counted, err := periodView(store, []string{name}, period, filter, moment)
 	if err != nil {
 		return View{}, err
 	}
 
-	if view.Totals, err = periodCounters(store, name, period, filter, totals); err != nil {
-		return View{}, err
-	}
-
-	view.Ratios = filter.ratios(view.Totals)
-
-	if view.LeftOut, err = leftOut(store, name, period, filter, totals); err != nil {
-		return View{}, err
-	}
-
-	if view.Hours, err = hours(store, name, period, filter, moment); err != nil {
-		return View{}, err
-	}
+	view.Host = &name
 
 	if period.Day == 0 {
 		if view.Clients, err = clients(store, name, period, filter); err != nil {
-			return View{}, err
-		}
-
-		if view.Days, err = days(store, name, period, filter, moment); err != nil {
 			return View{}, err
 		}
 
@@ -116,9 +98,9 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 			return View{}, err
 		}
 
-		view.Origin = filter.origin(totals, referred)
+		view.Origin = filter.origin(counted, referred)
 
-		if view.Status, err = statusCodes(store, name, period, filter, totals); err != nil {
+		if view.Status, err = statusCodes(store, name, period, filter, counted); err != nil {
 			return View{}, err
 		}
 
@@ -127,31 +109,103 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 		}
 	}
 
+	return view, nil
+}
+
+// Overview returns the view of every host together over period under filter, as read at moment. A client is one unique
+// visitor, however many hosts it visits.
+func Overview(store Store, period Period, filter Filter, moment Moment) (View, error) {
+	known, err := store.Hosts()
+	if err != nil {
+		return View{}, err
+	}
+
+	var hosts []string
+
+	periodText := period.String()
+
+	for _, host := range known {
+		// Spares the reads of a host whose span of days misses period: whoever sends made-up hosts leaves many of them.
+		if host.First[:len(periodText)] <= periodText && periodText <= host.Last[:len(periodText)] {
+			hosts = append(hosts, host.Name)
+		}
+	}
+
+	view, _, err := periodView(store, hosts, period, filter, moment)
+
+	return view, err
+}
+
+// Returns the view of hosts together over period under filter, as read at moment, with no host, origin or lists, and
+// its totals as the store counts them.
+func periodView(
+	store Store, hosts []string, period Period, filter Filter, moment Moment,
+) (view View, counted kvstore.Counts, err error) {
+	view = View{Filter: filter, Period: period}
+
+	if counted, err = totals(store, hosts, period, filter); err != nil {
+		return View{}, kvstore.Counts{}, err
+	}
+
+	if view.Totals, err = periodCounters(store, hosts, period, filter, counted); err != nil {
+		return View{}, kvstore.Counts{}, err
+	}
+
+	view.Ratios = filter.ratios(view.Totals)
+
+	if view.LeftOut, err = leftOut(store, hosts, period, filter, counted); err != nil {
+		return View{}, kvstore.Counts{}, err
+	}
+
+	if view.Hours, err = hours(store, hosts, period, filter, moment); err != nil {
+		return View{}, kvstore.Counts{}, err
+	}
+
+	if period.Day == 0 {
+		if view.Days, err = days(store, hosts, period, filter, moment); err != nil {
+			return View{}, kvstore.Counts{}, err
+		}
+	}
+
 	if period.Month == 0 {
-		if view.Months, err = months(store, name, period, filter, moment); err != nil {
-			return View{}, err
+		if view.Months, err = months(store, hosts, period, filter, moment); err != nil {
+			return View{}, kvstore.Counts{}, err
 		}
 	}
 
 	view.Averages = averages(period, moment.Today, view.Days, view.Months)
 
-	return view, nil
+	return view, counted, nil
 }
 
-// Returns the counters of the requests to host over period that filter leaves out, totals being those it counts, or nil
-// under the filter that counts every request. They have no visits, as in AWStats' traffic not viewed:
+// Returns the counters of hosts over period under filter, added up.
+func totals(store Store, hosts []string, period Period, filter Filter) (sum kvstore.Counts, err error) {
+	for _, host := range hosts {
+		counts, err := store.Totals(host, period.String(), kvstore.Filter(filter))
+		if err != nil {
+			return kvstore.Counts{}, err
+		}
+
+		sum.Add(counts)
+	}
+
+	return sum, nil
+}
+
+// Returns the counters of the requests to hosts over period that filter leaves out, counted being those it counts, or
+// nil under the filter that counts every request. They have no visits, as in AWStats' traffic not viewed:
 // https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L13596-L13635
-func leftOut(store Store, host string, period Period, filter Filter, totals kvstore.Counts) (*Counters, error) {
+func leftOut(store Store, hosts []string, period Period, filter Filter, counted kvstore.Counts) (*Counters, error) {
 	if filter == everything {
 		return nil, nil
 	}
 
-	all, err := store.Totals(host, period.String(), kvstore.Filter(everything))
+	all, err := totals(store, hosts, period, everything)
 	if err != nil {
 		return nil, err
 	}
 
-	rest := remainder(all, totals)
+	rest := remainder(all, counted)
 
 	return &Counters{Bandwidth: rest.HitBandwidth, Hits: rest.Hits, Pages: &rest.Pages}, nil
 }
@@ -171,14 +225,14 @@ func knownHost(store Store, host string) (string, error) {
 	return name, nil
 }
 
-// Returns the counters of counts, those of host over period under filter, with the unique visitors where they apply.
+// Returns the counters of counts, those of hosts over period under filter, with the unique visitors where they apply.
 func periodCounters(
-	store Store, host string, period Period, filter Filter, counts kvstore.Counts,
+	store Store, hosts []string, period Period, filter Filter, counts kvstore.Counts,
 ) (TimeCounters, error) {
 	counters := TimeCounters{Counters: filter.counters(counts)}
 
 	if filter.countsUnique(period) {
-		unique, err := store.Unique(period.String(), kvstore.Filter(filter), host)
+		unique, err := store.Unique(period.String(), kvstore.Filter(filter), hosts...)
 		if err != nil {
 			return TimeCounters{}, err
 		}

@@ -50,7 +50,7 @@ func TestDays(t *testing.T) {
 	}}
 	filter := Filter{Audience: kvstore.Bots, Status: kvstore.Errors}
 
-	got, err := days(store, site, month, filter, Moment{Today: dayOf(base.AddDate(0, 0, 30))})
+	got, err := days(store, []string{site}, month, filter, Moment{Today: dayOf(base.AddDate(0, 0, 30))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestDaysToCome(t *testing.T) {
 		last := dayPoint(tc.period, tc.length-1, kvstore.Counts{HitBandwidth: 1})
 		store := &fixedStore{days: []kvstore.TimePoint{last}}
 
-		got, err := days(store, site, tc.period, Filter{}, Moment{Today: dayOf(base.AddDate(0, 0, 14))})
+		got, err := days(store, []string{site}, tc.period, Filter{}, Moment{Today: dayOf(base.AddDate(0, 0, 14))})
 		if err != nil || len(got) != tc.length {
 			t.Fatalf("days of %v are %d, %v, want %d", tc.period, len(got), err, tc.length)
 		}
@@ -116,7 +116,7 @@ func TestDaysBadPoint(t *testing.T) {
 	} {
 		store := &fixedStore{days: []kvstore.TimePoint{{At: "20000101"}, {At: tc.point}}}
 
-		got, err := days(store, site, monthOf(base), Filter{}, lastHour)
+		got, err := days(store, []string{site}, monthOf(base), Filter{}, lastHour)
 		if !errors.Is(err, errBadPoint) || err.Error() != tc.want || got != nil {
 			t.Errorf("days with the point %q = %+v, %v, want only %s", tc.point, got, err, tc.want)
 		}
@@ -134,7 +134,7 @@ func TestHours(t *testing.T) {
 	}}
 	filter := Filter{Audience: kvstore.Bots, Status: kvstore.Errors}
 
-	got, err := hours(store, site, monthOf(base), filter, lastHour)
+	got, err := hours(store, []string{site}, monthOf(base), filter, lastHour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestHoursToCome(t *testing.T) {
 		{tomorrow, dayOf(base), 23},
 		{tomorrow, dayOf(tomorrow), 10},
 	} {
-		got, err := hours(store, site, tc.period, Filter{}, Moment{Hour: 10, Today: dayOf(tc.today)})
+		got, err := hours(store, []string{site}, tc.period, Filter{}, Moment{Hour: 10, Today: dayOf(tc.today)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +201,7 @@ func TestHoursBadPoint(t *testing.T) {
 	} {
 		store := &fixedStore{hours: []kvstore.TimePoint{{At: "2000010100"}, {At: tc.point}}}
 
-		got, err := hours(store, site, dayOf(base), Filter{}, lastHour)
+		got, err := hours(store, []string{site}, dayOf(base), Filter{}, lastHour)
 		if !errors.Is(err, errBadPoint) || err.Error() != tc.want || got != ([24]*TimeCounters{}) {
 			t.Errorf("hours with the point %q = %+v, %v, want only %s", tc.point, got, err, tc.want)
 		}
@@ -225,7 +225,7 @@ func TestMonths(t *testing.T) {
 		unique: map[string]uint64{january: 6, march: 8},
 	}
 
-	got, err := months(store, site, yearOf(base), Filter{}, Moment{Today: dayOf(base.AddDate(0, 1, 0))})
+	got, err := months(store, []string{site}, yearOf(base), Filter{}, Moment{Today: dayOf(base.AddDate(0, 1, 0))})
 	if err != nil || len(got) != 12 {
 		t.Fatalf("months are %d, %v, want 12", len(got), err)
 	}

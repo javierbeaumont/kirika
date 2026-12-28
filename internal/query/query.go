@@ -17,8 +17,8 @@
 // You should have received a copy of the GNU General Public License
 // along with kirika. If not, see <https://www.gnu.org/licenses/>.
 
-// Package query holds what a request for a report names and the shape of its answer, and reads the view of a host and
-// the pages of its lists from a store.
+// Package query holds what a request for a report names and the shape of its answer, and reads from a store the view of
+// a host or of every host, and the pages of a host's lists.
 package query
 
 import (
