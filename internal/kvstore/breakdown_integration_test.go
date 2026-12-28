@@ -191,6 +191,48 @@ func TestBreakdownOrder(t *testing.T) {
 	}
 }
 
+// A year's breakdown opens a cursor for each month with data and, unless December is one, another that finds no more.
+func TestBreakdownCursors(t *testing.T) {
+	db, empty := openStore(t), openStore(t)
+	flush(t, db,
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 2, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 3, 0)),
+		page("h", "/", 404, 1, at(1, 0).AddDate(0, 4, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 7, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(1, 0, 0)),
+		page("last", "/", 200, 1, at(1, 0).AddDate(0, 11, 0)),
+	)
+
+	for _, tc := range []struct {
+		db            *DB
+		host          string
+		hits, cursors int64
+	}{{db, "h", 3, 5}, {db, "last", 1, 1}, {db, "none", 0, 1}, {empty, "empty", 0, 1}} {
+		err := tc.db.View(func(snapshot *Snapshot) error {
+			var hits int64
+
+			before := snapshot.tx.Stats()
+
+			err := snapshot.Breakdown(tc.host, "2000", Filter{}, func(_ string, counts []Counts) {
+				hits += counts[0].Hits
+			}, URLs)
+
+			after := snapshot.tx.Stats()
+
+			cursors := after.GetCursorCount() - before.GetCursorCount() - 1 // the one that finds the bucket
+			if hits != tc.hits || cursors != tc.cursors {
+				t.Errorf("Breakdown of %s counts %d hits with %d cursors, want %d with %d", tc.host, hits, cursors,
+					tc.hits, tc.cursors)
+			}
+
+			return err
+		})
+		if err != nil {
+			t.Errorf("Breakdown of %s: %v", tc.host, err)
+		}
+	}
+}
+
 // The values of twelve months and two dimensions come in order, each once, with the hits of its months in its dimension
 // and none in the other.
 func TestBreakdownMonths(t *testing.T) {

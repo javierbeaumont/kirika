@@ -65,22 +65,10 @@ type monthCursor struct {
 	value     []byte // what follows the prefix in the key the cursor is on
 }
 
-// Moves to the first key with the prefix that counts something under filter, or with onward to the next one, and tells
-// whether there is one. Passing the other keys here spares the merge their cost.
-func (month *monthCursor) move(filter Filter, onward bool) (bool, error) {
-	for {
-		var key, counters []byte
-
-		if onward {
-			key, counters = month.cursor.Next()
-		} else {
-			key, counters = month.cursor.Seek(month.prefix)
-		}
-
-		if !bytes.HasPrefix(key, month.prefix) {
-			return false, nil
-		}
-
+// Moves the cursor to the first key with the prefix that counts something under filter, and tells whether there is one.
+// The cursor starts on key, which may be that one. Passing the other keys here spares the merge their cost.
+func (month *monthCursor) settle(key, counters []byte, filter Filter) (bool, error) {
+	for ; bytes.HasPrefix(key, month.prefix); key, counters = month.cursor.Next() {
 		stored, err := decodeTally(counters)
 		if err != nil {
 			return false, err
@@ -91,9 +79,9 @@ func (month *monthCursor) move(filter Filter, onward bool) (bool, error) {
 
 			return true, nil
 		}
-
-		onward = true
 	}
+
+	return false, nil
 }
 
 // Sinks the month at place in a heap whose first month is on the least value.
@@ -152,13 +140,29 @@ func (s *Snapshot) Breakdown(
 
 	var heap []*monthCursor
 
+	bucket := s.bucket(bktAgg)
+
 	for place, tag := range tags {
+		var (
+			cursor        *bolt.Cursor
+			key, counters []byte
+		)
+
 		for _, yearMonth := range months(date) {
-			month := &monthCursor{
-				cursor: s.bucket(bktAgg).Cursor(), dimension: place, prefix: encKey(tag, hostKey(host), yearMonth),
+			prefix := encKey(tag, hostKey(host), yearMonth)
+
+			// One seek finds the next month with data, however many are empty before it.
+			if bytes.Compare(key, prefix) < 0 {
+				cursor = bucket.Cursor()
+
+				if key, counters = cursor.Seek(prefix); !bytes.HasPrefix(key, prefix[:len(prefix)-len("MM")]) {
+					break
+				}
 			}
 
-			found, err := month.move(filter, false)
+			month := &monthCursor{cursor: cursor, dimension: place, prefix: prefix}
+
+			found, err := month.settle(key, counters, filter)
 			if err != nil {
 				return err
 			}
@@ -184,7 +188,9 @@ func (s *Snapshot) Breakdown(
 			month := heap[0]
 			counts[month.dimension].Add(month.counts)
 
-			found, err := month.move(filter, true)
+			key, counters := month.cursor.Next()
+
+			found, err := month.settle(key, counters, filter)
 			if err != nil {
 				return err
 			}
