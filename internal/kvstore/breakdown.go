@@ -61,7 +61,9 @@ type monthCursor struct {
 	counts    Counts // of the key the cursor is on, under the filter
 	cursor    *bolt.Cursor
 	dimension int // its place among the dimensions asked
+	ended     bool
 	host      int // its place among the hosts asked
+	leaf      int // where it enters a merge
 	prefix    []byte
 	value     []byte // what follows the prefix in the key the cursor is on
 }
@@ -85,8 +87,13 @@ func (month *monthCursor) settle(key, counters []byte, filter Filter) (bool, err
 	return false, nil
 }
 
-// Reports whether month is on a lesser value than other, or on the same one for a host asked before.
+// Reports whether month is on a lesser value than other, or on the same one for a host asked before. A month that has
+// ended is after any that has not.
 func (month *monthCursor) before(other *monthCursor) bool {
+	if month.ended || other.ended {
+		return !month.ended
+	}
+
 	if order := bytes.Compare(month.value, other.value); order != 0 {
 		return order < 0
 	}
@@ -94,24 +101,39 @@ func (month *monthCursor) before(other *monthCursor) bool {
 	return month.host < other.host
 }
 
-// Sinks the month at place in a heap whose first month is before the rest.
-func sink(heap []*monthCursor, place int) {
-	for {
-		least := place
+// A merge of months as a tree of losers: a knockout whose places, from 1, are its matches. Each holds the month that
+// lost there, and place 0 the winner, the month before the rest. A month enters at its leaf, a place past the matches,
+// and the winner at a place goes on to half of it. Replaying the winner takes one comparison per level.
+type monthMerge []*monthCursor
 
-		for child := 2*place + 1; child <= 2*place+2 && child < len(heap); child++ {
-			if heap[child].before(heap[least]) {
-				least = child
-			}
-		}
+func newMonthMerge(months []*monthCursor) monthMerge {
+	merge := make(monthMerge, len(months))
 
-		if least == place {
+	for place, month := range months {
+		month.leaf = len(months) + place
+		merge.play(month)
+	}
+
+	return merge
+}
+
+// Plays the matches of month, either new to the merge or its winner once moved. The winner so far waits at a place with
+// no rival yet.
+func (merge monthMerge) play(month *monthCursor) {
+	for place := month.leaf / 2; place > 0; place /= 2 {
+		rival := merge[place]
+		if rival == nil {
+			merge[place] = month
+
 			return
 		}
 
-		heap[place], heap[least] = heap[least], heap[place]
-		place = least
+		if rival.before(month) {
+			merge[place], month = month, rival
+		}
 	}
+
+	merge[0] = month
 }
 
 // Breakdown calls yield for each value of dimensions over a year or a month and each of hosts that has it, in value
@@ -150,26 +172,24 @@ func (s *Snapshot) Breakdown(
 		return fmt.Errorf("%w: %q", errDayBreakdown, period)
 	}
 
-	heap, err := s.monthCursors(hosts, tags, date, filter)
+	cursors, err := s.monthCursors(hosts, tags, date, filter)
 	if err != nil {
 		return err
 	}
 
-	for place := len(heap)/2 - 1; place >= 0; place-- {
-		sink(heap, place)
-	}
+	merge := newMonthMerge(cursors)
 
 	var text string
 
 	counts := make([]Counts, len(dimensions))
 
-	for len(heap) > 0 {
-		value, host := heap[0].value, heap[0].host
+	for len(merge) > 0 && !merge[0].ended {
+		value, host := merge[0].value, merge[0].host
 
 		clear(counts)
 
-		for len(heap) > 0 && heap[0].host == host && bytes.Equal(heap[0].value, value) {
-			month := heap[0]
+		for !merge[0].ended && merge[0].host == host && bytes.Equal(merge[0].value, value) {
+			month := merge[0]
 			counts[month.dimension].Add(month.counts)
 
 			key, counters := month.cursor.Next()
@@ -179,12 +199,8 @@ func (s *Snapshot) Breakdown(
 				return err
 			}
 
-			if !found {
-				heap[0] = heap[len(heap)-1]
-				heap = heap[:len(heap)-1]
-			}
-
-			sink(heap, 0)
+			month.ended = !found
+			merge.play(month)
 		}
 
 		// Hosts with the same value share its text.
