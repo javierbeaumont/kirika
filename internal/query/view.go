@@ -33,7 +33,7 @@ var ErrUnknownHost = errors.New("query: unknown host")
 // Store is what HostList, HostView and Overview read of a store, which must not change between their reads.
 type Store interface {
 	Breakdown(
-		host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
+		hosts []string, period string, filter kvstore.Filter, yield func(value, host string, counts []kvstore.Counts),
 		dimensions ...kvstore.Dimension,
 	) error
 	Hosts() ([]kvstore.Host, error)

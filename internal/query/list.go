@@ -173,7 +173,7 @@ func everyRow(
 ) (rows []Row, total kvstore.Counts, err error) {
 	sums := map[string]kvstore.Counts{}
 
-	add := func(value string, counts []kvstore.Counts) {
+	add := func(value, _ string, counts []kvstore.Counts) {
 		sum := sums[value]
 		sum.Add(counts[0])
 		sums[value] = sum
@@ -182,7 +182,8 @@ func everyRow(
 	}
 
 	for _, host := range hosts {
-		if err := store.Breakdown(host, period.String(), kvstore.Filter(filter), add, dimension); err != nil {
+		err := store.Breakdown([]string{host}, period.String(), kvstore.Filter(filter), add, dimension)
+		if err != nil {
 			return nil, kvstore.Counts{}, err
 		}
 	}
@@ -211,7 +212,7 @@ func breakdown(
 
 	site := withoutPort(host)
 
-	err := store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
+	add := func(value, _ string, counts []kvstore.Counts) {
 		if dimensions[0] == kvstore.Referrers && ownPage(value, site) {
 			sums.ownPages.Add(counts[0])
 
@@ -226,7 +227,9 @@ func breakdown(
 		if counts[0] != (kvstore.Counts{}) {
 			yield(Row{Key: value, ListCounters: filter.listCounters(counts...)})
 		}
-	}, dimensions...)
+	}
+
+	err := store.Breakdown([]string{host}, period.String(), kvstore.Filter(filter), add, dimensions...)
 
 	return sums, err
 }

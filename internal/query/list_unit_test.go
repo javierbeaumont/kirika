@@ -406,6 +406,10 @@ func TestPagedListOwnPages(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		if got := store.asked[len(store.asked)-1].host; got != site+":8443" {
+			t.Errorf("the %s are read of the host %s, want %s:8443", tc.name, got, site)
+		}
+
 		total, err := json.Marshal(list.Total)
 		if got := keysAndHits(list); got != tc.rows || list.RowCount != tc.count || string(total) != tc.total {
 			t.Errorf("the %s are %s, %d rows of %s, %v, want %s, %d rows of %s", tc.name, got, list.RowCount, total,

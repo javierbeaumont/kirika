@@ -84,48 +84,55 @@ func (s *fixedStore) ask(asked storeRead) error {
 	return nil
 }
 
-// Breakdown yields each value of dimensions once, with its counters in each. The next value overwrites them, as in a
-// store.
+// Breakdown yields each value of dimensions once for each host that has it, in the order of a store, with its counters
+// in each dimension. The next yield overwrites them, as in a store.
 func (s *fixedStore) Breakdown(
-	host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
+	hosts []string, period string, filter kvstore.Filter, yield func(value, host string, counts []kvstore.Counts),
 	dimensions ...kvstore.Dimension,
 ) error {
 	var values []string
 
-	stored := s.values
-	if hostValues, ok := s.hostValues[host]; ok {
-		stored = hostValues
-	}
+	byValue := map[string]map[string][]kvstore.Counts{} // then by host
 
-	byValue := make([]map[string]kvstore.Counts, len(dimensions))
+	for _, host := range hosts {
+		stored := s.values
+		if hostValues, ok := s.hostValues[host]; ok {
+			stored = hostValues
+		}
 
-	for place, dimension := range dimensions {
-		byValue[place] = map[string]kvstore.Counts{}
+		for place, dimension := range dimensions {
+			for _, one := range stored[dimension] {
+				if byValue[one.value] == nil {
+					byValue[one.value] = map[string][]kvstore.Counts{}
+					values = append(values, one.value)
+				}
 
-		for _, one := range stored[dimension] {
-			byValue[place][one.value] = one.counts
+				if byValue[one.value][host] == nil {
+					byValue[one.value][host] = make([]kvstore.Counts, len(dimensions))
+				}
 
-			if !slices.Contains(values, one.value) {
-				values = append(values, one.value)
+				byValue[one.value][host][place] = one.counts
 			}
 		}
 	}
 
+	slices.Sort(values)
+
 	counts := make([]kvstore.Counts, len(dimensions))
 
 	for _, value := range values {
-		for place := range counts {
-			counts[place] = byValue[place][value]
+		for _, host := range hosts {
+			if copy(counts, byValue[value][host]) != 0 {
+				yield(value, host, counts)
+			}
 		}
-
-		yield(value, counts)
 	}
 
 	var read readDimensions
 
 	copy(read[:], dimensions)
 
-	return s.ask(storeRead{"Breakdown", host, period, filter, 0, read})
+	return s.ask(storeRead{"Breakdown", strings.Join(hosts, " "), period, filter, 0, read})
 }
 
 func (s *fixedStore) Hosts() ([]kvstore.Host, error) {

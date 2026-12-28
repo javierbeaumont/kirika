@@ -651,7 +651,7 @@ func TestView(t *testing.T) {
 	err := db.View(func(snapshot *Snapshot) error {
 		_, totalsErr := snapshot.Totals("h", "2000", Filter{})
 		_, seriesErr := snapshot.Series("h", Days, "2000", Filter{})
-		breakdownErr := snapshot.Breakdown("h", "2000", Filter{}, discard, URLs)
+		breakdownErr := snapshot.Breakdown([]string{"h"}, "2000", Filter{}, discard, URLs)
 		_, hostsErr := snapshot.Hosts()
 		_, uniqueErr := snapshot.Unique("2000", Filter{}, "h")
 
