@@ -87,11 +87,11 @@ func ParseCaddyJSON(line []byte) (Event, error) {
 		Host:         VHost(entry.Request.Host),
 		Method:       entry.Request.Method,
 		Path:         stripQuery(entry.Request.URI),
-		Referer:      headerFirst(headers, "Referer"),
+		Referer:      headerValue(headerFirst(headers, "Referer")),
 		Size:         entry.Size,
 		Status:       entry.Status,
 		Time:         unixFloat(entry.Timestamp),
-		UserAgent:    headerFirst(headers, "User-Agent"),
+		UserAgent:    headerValue(headerFirst(headers, "User-Agent")),
 	}
 	if err := event.check(); err != nil {
 		return Event{}, fmt.Errorf("caddy: %w", err)

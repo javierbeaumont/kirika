@@ -212,11 +212,13 @@ func TestHeaderFirstOrder(t *testing.T) {
 }
 
 func TestParseCaddyJSONHeaders(t *testing.T) {
-	for _, tc := range []struct{ headers, referer, ua string }{
+	for _, tc := range []struct{ headers, referer, userAgent string }{
 		{`{"Referer":["https://a.example/","https://b.example/"],"User-Agent":["ua/1"]}`, "https://a.example/", "ua/1"},
 		{`{"referer":["https://ref.example/"],"user-agent":["ua/1.0"]}`, "https://ref.example/", "ua/1.0"},
 		{`{"Referer":["https://upper.example/"],"referer":["https://lower.example/"]}`, "https://upper.example/", ""},
 		{`{"Referer":[],"referer":["https://lower.example/"]}`, "https://lower.example/", ""},
+		{`{"Referer":["-"],"User-Agent":["-"]}`, "", ""},
+		{`{"Referer":["-a"],"User-Agent":["--"]}`, "-a", "--"},
 		{`{"Accept":["*/*"]}`, "", ""},
 	} {
 		got, err := ParseCaddyJSON(caddyRequest(`"headers":` + tc.headers))
@@ -224,8 +226,9 @@ func TestParseCaddyJSONHeaders(t *testing.T) {
 			t.Fatalf("%s: parse: %v", tc.headers, err)
 		}
 
-		if got.Referer != tc.referer || got.UserAgent != tc.ua {
-			t.Errorf("%s: referer/ua = %q/%q, want %q/%q", tc.headers, got.Referer, got.UserAgent, tc.referer, tc.ua)
+		if got.Referer != tc.referer || got.UserAgent != tc.userAgent {
+			t.Errorf("%s: referer/ua = %q/%q, want %q/%q", tc.headers, got.Referer, got.UserAgent, tc.referer,
+				tc.userAgent)
 		}
 	}
 }
@@ -239,6 +242,7 @@ func TestParseCaddyJSONHasUserAgent(t *testing.T) {
 		{`"host":"example.com"`, false},
 		{`"headers":{}`, true},
 		{`"headers":{"Accept":["*/*"]}`, true},
+		{`"headers":{"User-Agent":["-"]}`, true},
 	} {
 		got, err := ParseCaddyJSON(caddyRequest(tc.fields))
 		if err != nil {
