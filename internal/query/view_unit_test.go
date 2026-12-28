@@ -61,16 +61,17 @@ type valueCounts struct {
 
 // A store that answers with fixed values, keeps each read it is asked for and fails the one numbered failing, from 1.
 type fixedStore struct {
-	all     map[string]kvstore.Counts // the totals of every request, by period, instead of those in totals
-	asked   []storeRead
-	days    []kvstore.TimePoint
-	failing int
-	hosts   []string // with data on every day
-	hours   []kvstore.TimePoint
-	others  []kvstore.Host
-	totals  map[string]kvstore.Counts // by period
-	unique  map[string]uint64         // by period
-	values  map[kvstore.Dimension][]valueCounts
+	all        map[string]kvstore.Counts // the totals of every request, by period, instead of those in totals
+	asked      []storeRead
+	days       []kvstore.TimePoint
+	failing    int
+	hosts      []string                                       // with data on every day
+	hostValues map[string]map[kvstore.Dimension][]valueCounts // by host, instead of those in values
+	hours      []kvstore.TimePoint
+	others     []kvstore.Host
+	totals     map[string]kvstore.Counts // by period
+	unique     map[string]uint64         // by period
+	values     map[kvstore.Dimension][]valueCounts
 }
 
 func (s *fixedStore) ask(asked storeRead) error {
@@ -91,12 +92,17 @@ func (s *fixedStore) Breakdown(
 ) error {
 	var values []string
 
+	stored := s.values
+	if hostValues, ok := s.hostValues[host]; ok {
+		stored = hostValues
+	}
+
 	byValue := make([]map[string]kvstore.Counts, len(dimensions))
 
 	for place, dimension := range dimensions {
 		byValue[place] = map[string]kvstore.Counts{}
 
-		for _, one := range s.values[dimension] {
+		for _, one := range stored[dimension] {
 			byValue[place][one.value] = one.counts
 
 			if !slices.Contains(values, one.value) {
@@ -539,9 +545,9 @@ func TestHostViewLists(t *testing.T) {
 // HostView returns the failure of any of its reads of the store as it is, and no view.
 func TestHostViewFails(t *testing.T) {
 	for place, read := range map[int]string{
-		1: "hosts", 2: "totals", 3: "unique visitors", 4: "totals of every request", 5: "hours", 6: "days",
-		7: "first month's totals", 8: "first month's unique visitors", 20: "clients", 21: "referrers",
-		22: "status codes", 23: "URLs",
+		1: "hosts", 2: "totals", 3: "unique visitors", 4: "totals of every request", 5: "hours", 6: "clients",
+		7: "status codes", 8: "days", 9: "first month's totals", 10: "first month's unique visitors", 22: "referrers",
+		23: "URLs",
 	} {
 		store := &fixedStore{failing: place, hosts: []string{site}}
 
@@ -554,8 +560,8 @@ func TestHostViewFails(t *testing.T) {
 }
 
 // Overview adds up the counters of every host in its totals, what its filter leaves out and its series, and takes its
-// ratios and averages from the sums. Its unique visitors are those of all the hosts in one read. It has no host, origin
-// or lists. It reads one host as often as the other.
+// ratios and averages from the sums. Its unique visitors are those of all the hosts in one read. It has no host,
+// origin, referrers or URLs. It reads one host as often as the other.
 func TestOverview(t *testing.T) {
 	const (
 		all    = `{"bandwidth":8,"hits":12,"pages":10,"visits":null}`
@@ -603,9 +609,9 @@ func TestOverview(t *testing.T) {
 			{"hits of a day on average", view.Averages.Daily.Hits, tc.daily},
 			{"month 1", view.Months[:min(1, len(view.Months))], tc.month},
 			{
-				"host, origin and lists",
-				[]any{view.Host, view.Origin, view.Clients, view.Referrers, view.Status, view.URLs},
-				"[null,null,null,null,null,null]",
+				"host, origin, referrers and URLs",
+				[]any{view.Host, view.Origin, view.Referrers, view.URLs},
+				"[null,null,null,null]",
 			},
 		} {
 			if got, err := json.Marshal(part.got); err != nil || string(got) != part.want {
@@ -641,6 +647,67 @@ func TestOverviewFilter(t *testing.T) {
 			if everyRequest := place == 2; read.filter != kvstore.Filter(filter) && !everyRequest {
 				t.Errorf("the overview under %+v asked the store %+v", filter, read)
 			}
+		}
+	}
+}
+
+// Overview adds up the clients and the status codes of its hosts by key, and orders the sums. The lines with no status
+// are those of every host. A day has neither list.
+func TestOverviewLists(t *testing.T) {
+	const (
+		clients = `{"sort":"hits","dir":"desc","limit":3,"offset":0,"row_count":3,"rows":[` +
+			`{"key":"bot","bandwidth":50,"hits":7,"pages":5,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"desktop","bandwidth":20,"hits":6,"pages":2,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"mobile","bandwidth":40,"hits":5,"pages":4,"visits":null,"entries":null,"exits":null}],` +
+			`"total":{"bandwidth":110,"hits":18,"pages":11,"visits":null,"entries":null,"exits":null}}`
+		status = `{"sort":"key","dir":"asc","limit":4,"offset":0,"row_count":4,"rows":[` +
+			`{"key":"","bandwidth":6,"hits":4,"pages":1,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"200","bandwidth":50,"hits":7,"pages":5,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"304","bandwidth":40,"hits":5,"pages":4,"visits":null,"entries":null,"exits":null},` +
+			`{"key":"404","bandwidth":20,"hits":6,"pages":2,"visits":null,"entries":null,"exits":null}],` +
+			`"total":{"bandwidth":116,"hits":22,"pages":12,"visits":null,"entries":null,"exits":null}}`
+	)
+
+	var (
+		firstShared  = kvstore.Counts{HitBandwidth: 10, Hits: 3, Pages: 1}
+		secondShared = kvstore.Counts{HitBandwidth: 40, Hits: 4, Pages: 4}
+		firstOnly    = kvstore.Counts{HitBandwidth: 20, Hits: 6, Pages: 2}
+		secondOnly   = kvstore.Counts{HitBandwidth: 40, Hits: 5, Pages: 4}
+	)
+
+	hostValues := map[string]map[kvstore.Dimension][]valueCounts{
+		site: {
+			kvstore.ClientKinds: {{"bot", firstShared}, {"desktop", firstOnly}},
+			kvstore.StatusCodes: {{"200", firstShared}, {"404", firstOnly}},
+		},
+		"example.org": {
+			kvstore.ClientKinds: {{"bot", secondShared}, {"mobile", secondOnly}},
+			kvstore.StatusCodes: {{"200", secondShared}, {"304", secondOnly}},
+		},
+	}
+
+	for _, tc := range []struct {
+		period          Period
+		clients, status string
+	}{
+		{yearOf(base), clients, status}, {monthOf(base), clients, status}, {dayOf(base), "null", "null"},
+	} {
+		store := &fixedStore{
+			hosts: []string{site, "example.org"}, hostValues: hostValues,
+			totals: map[string]kvstore.Counts{tc.period.String(): {HitBandwidth: 58, Hits: 11, Pages: 6, Visits: 1}},
+		}
+
+		view, err := Overview(store, tc.period, Filter{}, lastHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := json.Marshal(view.Clients); err != nil || string(got) != tc.clients {
+			t.Errorf("the clients of the overview of %s are %s, %v, want %s", tc.period, got, err, tc.clients)
+		}
+
+		if got, err := json.Marshal(view.Status); err != nil || string(got) != tc.status {
+			t.Errorf("the status codes of the overview of %s are %s, %v, want %s", tc.period, got, err, tc.status)
 		}
 	}
 }
@@ -703,7 +770,8 @@ func TestOverviewOfNoHosts(t *testing.T) {
 func TestOverviewFails(t *testing.T) {
 	for place, read := range []string{
 		"hosts", "totals", "second host's totals", "unique visitors", "totals of every request",
-		"second host's totals of every request", "hours", "second host's hours", "days", "second host's days",
+		"second host's totals of every request", "hours", "second host's hours", "clients", "second host's clients",
+		"status codes", "second host's status codes", "days", "second host's days",
 		"first month's totals", "second host's first month's totals", "first month's unique visitors",
 	} {
 		store := &fixedStore{failing: place + 1, hosts: []string{site, "example.org"}}

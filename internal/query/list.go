@@ -107,9 +107,9 @@ func HostList(
 	return ListView{Filter: filter, Host: known, List: list, Period: period}, nil
 }
 
-// Returns the kinds of client of host over period under filter.
-func clients(store Store, host string, period Period, filter Filter) (*List, error) {
-	rows, total, err := everyRow(store, host, period, filter, kvstore.ClientKinds)
+// Returns the kinds of client of hosts over period under filter.
+func clients(store Store, hosts []string, period Period, filter Filter) (*List, error) {
+	rows, total, err := everyRow(store, hosts, period, filter, kvstore.ClientKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -117,10 +117,10 @@ func clients(store Store, host string, period Period, filter Filter) (*List, err
 	return wholeList("clients", rows, filter.listCounters(total)), nil
 }
 
-// Returns the status codes of host over period under filter. The lines with no status, which totals count and no code
+// Returns the status codes of hosts over period under filter. The lines with no status, which totals count and no code
 // does, are a row with no key.
-func statusCodes(store Store, host string, period Period, filter Filter, totals kvstore.Counts) (*List, error) {
-	rows, counted, err := everyRow(store, host, period, filter, kvstore.StatusCodes)
+func statusCodes(store Store, hosts []string, period Period, filter Filter, totals kvstore.Counts) (*List, error) {
+	rows, counted, err := everyRow(store, hosts, period, filter, kvstore.StatusCodes)
 	if err != nil {
 		return nil, err
 	}
@@ -166,13 +166,32 @@ func pagedList(
 	return list, counted, nil
 }
 
-// Returns the rows breakdown yields and the sum of their counts.
+// Returns, in no order, a row for each value that dimension counts for hosts together over period under filter, and the
+// sum of all.
 func everyRow(
-	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension,
+	store Store, hosts []string, period Period, filter Filter, dimension kvstore.Dimension,
 ) (rows []Row, total kvstore.Counts, err error) {
-	counted, err := breakdown(store, host, period, filter, func(row Row) { rows = append(rows, row) }, dimension)
+	sums := map[string]kvstore.Counts{}
 
-	return rows, counted.listed[0], err
+	add := func(value string, counts []kvstore.Counts) {
+		sum := sums[value]
+		sum.Add(counts[0])
+		sums[value] = sum
+
+		total.Add(counts[0])
+	}
+
+	for _, host := range hosts {
+		if err := store.Breakdown(host, period.String(), kvstore.Filter(filter), add, dimension); err != nil {
+			return nil, kvstore.Counts{}, err
+		}
+	}
+
+	for value, sum := range sums {
+		rows = append(rows, Row{Key: value, ListCounters: filter.listCounters(sum)})
+	}
+
+	return rows, total, nil
 }
 
 // The sums of what a read counts: the values read, in each dimension, and apart, the host's own pages, which the

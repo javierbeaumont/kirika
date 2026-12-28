@@ -113,8 +113,8 @@ func TestViewOfStore(t *testing.T) {
 	}
 }
 
-// The overview of a store adds up its hosts. A client with a visit to each of two is one unique visitor, in the totals
-// and in the month.
+// The overview of a store adds up its hosts, each client kind and status code in one row. A client that visits two
+// hosts is one unique visitor, in the totals and in the month.
 func TestOverviewOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
@@ -131,10 +131,18 @@ func TestOverviewOfStore(t *testing.T) {
 
 		for _, tc := range []struct {
 			name string
-			got  *TimeCounters
+			got  any
 			want string
 		}{
-			{"the totals", &view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
+			{
+				"the clients", view.Clients.Rows,
+				`[{"key":"unknown","bandwidth":8,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}]`,
+			},
+			{
+				"the status codes", view.Status.Rows,
+				`[{"key":"200","bandwidth":8,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}]`,
+			},
+			{"the totals", view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the month 1", view.Months[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the day 1", view.Days[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
 			{"the hour 0", view.Hours[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},

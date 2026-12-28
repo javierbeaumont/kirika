@@ -87,7 +87,7 @@ func TestClients(t *testing.T) {
 		{"bot", kvstore.Counts{HitBandwidth: 1, Hits: 2, Pages: 1, Visits: 9}},
 	}}}
 
-	list, err := clients(store, site, monthOf(base), Filter{})
+	list, err := clients(store, []string{site}, monthOf(base), Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestStatusCodes(t *testing.T) {
 	} {
 		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.StatusCodes: tc.codes}}
 
-		list, err := statusCodes(store, site, monthOf(base), Filter{}, tc.totals)
+		list, err := statusCodes(store, []string{site}, monthOf(base), Filter{}, tc.totals)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,9 @@ func TestStatusCodesOfFiles(t *testing.T) {
 		kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 1}}},
 	}}
 
-	list, err := statusCodes(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, kvstore.Counts{Hits: 2})
+	files := Filter{Kind: kvstore.FileKind}
+
+	list, err := statusCodes(store, []string{site}, monthOf(base), files, kvstore.Counts{Hits: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +524,7 @@ func TestClientsFails(t *testing.T) {
 		kvstore.ClientKinds: {{"bot", kvstore.Counts{Hits: 1}}},
 	}}
 
-	if got, err := clients(store, site, monthOf(base), Filter{}); err != errStore || got != nil {
+	if got, err := clients(store, []string{site}, monthOf(base), Filter{}); err != errStore || got != nil {
 		t.Errorf("clients whose read fails = %+v, %v, want only %v", got, err, errStore)
 	}
 }
@@ -533,7 +535,7 @@ func TestStatusCodesFails(t *testing.T) {
 		kvstore.StatusCodes: {{"200", kvstore.Counts{Hits: 1}}},
 	}}
 
-	got, err := statusCodes(store, site, monthOf(base), Filter{}, kvstore.Counts{})
+	got, err := statusCodes(store, []string{site}, monthOf(base), Filter{}, kvstore.Counts{})
 	if err != errStore || got != nil {
 		t.Errorf("status codes whose read fails = %+v, %v, want only %v", got, err, errStore)
 	}
