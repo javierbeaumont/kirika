@@ -23,9 +23,12 @@ package kvstore
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
 // Returns every host with data, as Hosts lists them.
@@ -183,6 +186,51 @@ func TestSeriesFilters(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("Series(%+v) days = %v, want %v", tc.filter, got, tc.want)
 		}
+	}
+}
+
+// A read of 28 keys allocates as often as a read of one: of days for Totals, and of values its filter leaves out for
+// Breakdown.
+func TestReadAllocs(t *testing.T) {
+	db := openStore(t)
+	events := []logparse.Event{page("one", "/", 200, 1, at(1, 0))}
+
+	for day := range 28 {
+		events = append(events, page("many", fmt.Sprintf("/%d", day), 200, 1, at(day+1, 0)))
+	}
+
+	flush(t, db, events...)
+
+	err := db.View(func(snapshot *Snapshot) error {
+		for name, read := range map[string]func(host string) error{
+			"Totals": func(host string) error {
+				_, err := snapshot.Totals(host, "2000", Filter{})
+
+				return err
+			},
+			"Breakdown": func(host string) error {
+				return snapshot.Breakdown([]string{host}, "2000", Filter{Audience: Bots}, discard, URLs)
+			},
+		} {
+			var allocs [2]float64
+
+			for place, host := range []string{"one", "many"} {
+				allocs[place] = testing.AllocsPerRun(100, func() {
+					if err := read(host); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+				})
+			}
+
+			if allocs[0] != allocs[1] {
+				t.Errorf("%s allocates %v times for one key and %v for 28, want the same", name, allocs[0], allocs[1])
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

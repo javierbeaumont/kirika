@@ -134,6 +134,25 @@ func TestDecodeTally(t *testing.T) {
 	}
 }
 
+// Reading a tally that the caller does not keep allocates nothing, even with every class.
+func TestDecodeTallyAllocs(t *testing.T) {
+	var every tally
+	for place := range numClasses {
+		every = append(every, classCounts{class(place), Counts{Hits: 1}})
+	}
+
+	encoded := encodeTally(every)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if stored, err := decodeTally(encoded); err != nil || len(stored) != numClasses {
+			t.Fatalf("a tally of every class is read with %d of %d, %v", len(stored), numClasses, err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("%v allocations to read a tally, want 0", allocs)
+	}
+}
+
 // A value of another format, with no class, an unknown one or classes out of order, with a counter missing, cut or over
 // math.MaxInt64, with more pages than hits or more page bytes than bytes, or with a byte after its last class is
 // refused.

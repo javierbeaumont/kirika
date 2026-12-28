@@ -871,3 +871,21 @@ func TestWriteTallies(t *testing.T) {
 		t.Errorf("writeTallies = %v after %d puts, want errFakePut after 10", err, len(failing.puts))
 	}
 }
+
+// A stored tally gains the classes it lacks, in class order, and keeps its own.
+func TestWriteTalliesClasses(t *testing.T) {
+	stored := encodeTally(tally{{2, Counts{Hits: 1}}, {3, Counts{Hits: 5}}})
+	bucket := &fakeBucket{stored: map[string][]byte{"key": stored}}
+
+	added := tally{{0, Counts{Hits: 2}}, {2, Counts{Hits: 3}}, {5, Counts{Hits: 4}}}
+	if err := writeTallies(bucket, map[string]tally{"key": added}); err != nil {
+		t.Fatalf("writeTallies: %v", err)
+	}
+
+	want := encodeTally(tally{
+		{0, Counts{Hits: 2}}, {2, Counts{Hits: 4}}, {3, Counts{Hits: 5}}, {5, Counts{Hits: 4}},
+	})
+	if got := bucket.stored["key"]; !bytes.Equal(got, want) {
+		t.Errorf("the tally stored is %x, want %x", got, want)
+	}
+}
