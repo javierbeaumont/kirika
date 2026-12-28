@@ -214,7 +214,51 @@ func TestListsOfStore(t *testing.T) {
 	}
 }
 
-// The pages of a list of a store, near its start and far from it, follow one another to its end.
+// The URLs of a store come with the visits that began and that ended at each. An open visit has no exit.
+func TestVisitsOfURLs(t *testing.T) {
+	start := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	var events []logparse.Event
+	for _, line := range []struct {
+		path string
+		hour int
+	}{{"/in", 0}, {"/out", 0}, {"/in", 5}} {
+		events = append(events, logparse.Event{
+			ClientIP: "192.0.2.1", Host: "example.com", Path: line.path, Status: 200,
+			Time: start.Add(time.Duration(line.hour) * time.Hour).Add(time.Duration(len(events)) * time.Minute),
+		})
+	}
+
+	err := storeOf(t, events...).View(func(snapshot *kvstore.Snapshot) error {
+		view, err := HostList(snapshot, "example.com", "urls", Period{Year: 2000}, Filter{}, Order{Exits, Descending},
+			Page{Limit: 9})
+		if err != nil {
+			return err
+		}
+
+		const want = `[{"key":"/out","bandwidth":0,"hits":1,"pages":1,"visits":null,"entries":0,"exits":1},` +
+			`{"key":"/in","bandwidth":0,"hits":2,"pages":2,"visits":null,"entries":2,"exits":0}] ` +
+			`{"bandwidth":0,"hits":3,"pages":3,"visits":null,"entries":2,"exits":1}`
+
+		rows, err := json.Marshal(view.List.Rows)
+		if err != nil {
+			return err
+		}
+
+		total, err := json.Marshal(view.List.Total)
+		if got := string(rows) + " " + string(total); err != nil || got != want {
+			t.Errorf("the URLs are %s, %v, want %s", got, err, want)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The pages of a list of a store, near its start and far from it, follow one another to its end. A far one by entries
+// has the entries of its rows.
 func TestHostListOfStore(t *testing.T) {
 	const count = 9000
 
@@ -255,6 +299,18 @@ func TestHostListOfStore(t *testing.T) {
 
 		if next != count {
 			t.Errorf("the pages have %d rows, want %d", next, count)
+		}
+
+		// The only visit began at the first URL, the last one by entries.
+		view, err := HostList(snapshot, "example.com", "urls", Period{Year: 2000}, Filter{}, Order{Entries, Ascending},
+			Page{Limit: 1, Offset: count - 1})
+		if err != nil {
+			return err
+		}
+
+		if row := view.List.Rows[0]; row.Key != "/0000" || *row.Entries != 1 || *view.List.Total.Entries != 1 {
+			t.Errorf("the last URL by entries is %s with %d of %d entries, want /0000 with 1 of 1", row.Key,
+				*row.Entries, *view.List.Total.Entries)
 		}
 
 		return nil

@@ -27,13 +27,15 @@ import (
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
-// The dimension of each paged list of a host.
-var listDimensions = map[string]kvstore.Dimension{
-	"referrers": kvstore.Referrers,
-	"urls":      kvstore.URLs,
+// The dimensions of each paged list of a host, in the order listCounters takes their counters: the one whose values are
+// the rows, then those that count only visits.
+var listDimensions = map[string][]kvstore.Dimension{
+	"referrers": {kvstore.Referrers},
+	"urls":      {kvstore.URLs, kvstore.Entries, kvstore.Exits},
 }
 
-// ListCounters are what a row of a list or its total counts.
+// ListCounters are what a row of a list or its total counts. Entries and Exits are the visits that began and that ended
+// at a URL. An open visit has no exit yet.
 type ListCounters struct {
 	Counters
 
@@ -143,18 +145,23 @@ func firstPage(
 func pagedList(
 	store Store, host string, period Period, filter Filter, name string, order Order, page Page,
 ) (list *List, counted readCounts, err error) {
-	read := func(yield func(row Row)) (kvstore.Counts, error) {
-		counted, err = breakdown(store, host, period, filter, listDimensions[name], yield)
-
-		return counted.listed, err
+	dimensions := listDimensions[name]
+	if !filter.countsVisits() {
+		dimensions = dimensions[:1]
 	}
 
-	rows, count, total, err := pageRows(read, slices.Concat([]Order{order}, defaultOrders[name]), page)
+	read := func(yield func(row Row)) error {
+		counted, err = breakdown(store, host, period, filter, yield, dimensions...)
+
+		return err
+	}
+
+	rows, count, err := pageRows(read, slices.Concat([]Order{order}, defaultOrders[name]), page)
 	if err != nil {
 		return nil, readCounts{}, err
 	}
 
-	list = &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: filter.listCounters(total)}
+	list = &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: filter.listCounters(counted.listed...)}
 
 	return list, counted, nil
 }
@@ -163,36 +170,44 @@ func pagedList(
 func everyRow(
 	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension,
 ) (rows []Row, total kvstore.Counts, err error) {
-	counted, err := breakdown(store, host, period, filter, dimension, func(row Row) { rows = append(rows, row) })
+	counted, err := breakdown(store, host, period, filter, func(row Row) { rows = append(rows, row) }, dimension)
 
-	return rows, counted.listed, err
+	return rows, counted.listed[0], err
 }
 
-// The sums of what a read of a dimension counts: the values listed, and the host's own pages, which the referrers leave
-// out.
+// The sums of what a read counts: the values read, in each dimension, and apart, the host's own pages, which the
+// referrers leave out.
 type readCounts struct {
-	listed, ownPages kvstore.Counts
+	listed   []kvstore.Counts
+	ownPages kvstore.Counts
 }
 
-// Calls yield with a row for each value of dimension that counts something for host over period under filter, but for
-// the host's own pages among the referrers, and returns the sums of both.
+// Calls yield with a row for each value that the first of dimensions counts for host over period under filter, but for
+// the host's own pages among the referrers. Returns the sums of both, with the values that only the other dimensions
+// count.
 func breakdown(
-	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension, yield func(row Row),
+	store Store, host string, period Period, filter Filter, yield func(row Row), dimensions ...kvstore.Dimension,
 ) (readCounts, error) {
-	var sums readCounts
+	sums := readCounts{listed: make([]kvstore.Counts, len(dimensions))}
 
 	site := withoutPort(host)
 
 	err := store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
-		if dimension == kvstore.Referrers && ownPage(value, site) {
+		if dimensions[0] == kvstore.Referrers && ownPage(value, site) {
 			sums.ownPages.Add(counts[0])
 
 			return
 		}
 
-		yield(Row{Key: value, ListCounters: filter.listCounters(counts[0])})
-		sums.listed.Add(counts[0])
-	}, dimension)
+		for place, one := range counts {
+			sums.listed[place].Add(one)
+		}
+
+		// A visit open when the store's zone changed can have its exit in a month that does not count its last page.
+		if counts[0] != (kvstore.Counts{}) {
+			yield(Row{Key: value, ListCounters: filter.listCounters(counts...)})
+		}
+	}, dimensions...)
 
 	return sums, err
 }

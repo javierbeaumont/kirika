@@ -41,12 +41,15 @@ var errStore = errors.New("store failure")
 // The last hour of base's day, when no hour is still to come.
 var lastHour = Moment{Hour: 23, Today: dayOf(base)}
 
+// The dimensions of a read, zero after the last.
+type readDimensions [3]kvstore.Dimension
+
 // A read of a store: its method and what it is given.
 type storeRead struct {
 	method, host, period string
 	filter               kvstore.Filter
 	step                 kvstore.Step
-	dimension            kvstore.Dimension
+	dimensions           readDimensions
 }
 
 // A value of a dimension with its counters.
@@ -78,21 +81,43 @@ func (s *fixedStore) ask(asked storeRead) error {
 	return nil
 }
 
+// Breakdown yields each value of dimensions once, with its counters in each. The next value overwrites them, as in a
+// store.
 func (s *fixedStore) Breakdown(
 	host, period string, filter kvstore.Filter, yield func(value string, counts []kvstore.Counts),
 	dimensions ...kvstore.Dimension,
 ) error {
-	for _, dimension := range dimensions {
-		for _, one := range s.values[dimension] {
-			yield(one.value, []kvstore.Counts{one.counts})
-		}
+	var values []string
 
-		if err := s.ask(storeRead{"Breakdown", host, period, filter, 0, dimension}); err != nil {
-			return err
+	byValue := make([]map[string]kvstore.Counts, len(dimensions))
+
+	for place, dimension := range dimensions {
+		byValue[place] = map[string]kvstore.Counts{}
+
+		for _, one := range s.values[dimension] {
+			byValue[place][one.value] = one.counts
+
+			if !slices.Contains(values, one.value) {
+				values = append(values, one.value)
+			}
 		}
 	}
 
-	return nil
+	counts := make([]kvstore.Counts, len(dimensions))
+
+	for _, value := range values {
+		for place := range counts {
+			counts[place] = byValue[place][value]
+		}
+
+		yield(value, counts)
+	}
+
+	var read readDimensions
+
+	copy(read[:], dimensions)
+
+	return s.ask(storeRead{"Breakdown", host, period, filter, 0, read})
 }
 
 func (s *fixedStore) Hosts() ([]kvstore.Host, error) {
@@ -109,11 +134,11 @@ func (s *fixedStore) Series(
 ) ([]kvstore.TimePoint, error) {
 	points := map[kvstore.Step][]kvstore.TimePoint{kvstore.Days: s.days, kvstore.Hours: s.hours}[step]
 
-	return points, s.ask(storeRead{"Series", host, period, filter, step, 0})
+	return points, s.ask(storeRead{"Series", host, period, filter, step, readDimensions{}})
 }
 
 func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore.Counts, error) {
-	err := s.ask(storeRead{"Totals", host, period, filter, 0, 0})
+	err := s.ask(storeRead{"Totals", host, period, filter, 0, readDimensions{}})
 	if all, ok := s.all[period]; ok && Filter(filter) == everything {
 		return all, err
 	}
@@ -123,7 +148,7 @@ func (s *fixedStore) Totals(host, period string, filter kvstore.Filter) (kvstore
 
 // Unique refuses a day, as a store does.
 func (s *fixedStore) Unique(period string, filter kvstore.Filter, hosts ...string) (uint64, error) {
-	err := s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0, 0})
+	err := s.ask(storeRead{"Unique", strings.Join(hosts, " "), period, filter, 0, readDimensions{}})
 	if len(period) == len(dayLayout) {
 		return 0, errors.New("unique visitors of a day")
 	}
@@ -427,7 +452,7 @@ func TestHostViewSeries(t *testing.T) {
 		}
 
 		for _, read := range store.asked[1:] {
-			if read == (storeRead{"Totals", site, tc.periodText, kvstore.Filter(everything), 0, 0}) {
+			if read == (storeRead{"Totals", site, tc.periodText, kvstore.Filter(everything), 0, readDimensions{}}) {
 				continue
 			}
 
@@ -446,11 +471,14 @@ func TestHostViewLists(t *testing.T) {
 	filter := Filter{Audience: kvstore.AllAudiences, Status: kvstore.AllStatuses}
 	reads := []storeRead{}
 
-	for _, dimension := range []kvstore.Dimension{
-		kvstore.ClientKinds, kvstore.Referrers, kvstore.StatusCodes, kvstore.URLs,
+	for _, dimensions := range []readDimensions{
+		{kvstore.ClientKinds},
+		{kvstore.Referrers},
+		{kvstore.StatusCodes},
+		{kvstore.URLs, kvstore.Entries, kvstore.Exits},
 	} {
 		reads = append(reads, storeRead{
-			method: "Breakdown", host: site, filter: kvstore.Filter(filter), dimension: dimension,
+			method: "Breakdown", host: site, filter: kvstore.Filter(filter), dimensions: dimensions,
 		})
 	}
 

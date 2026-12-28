@@ -34,7 +34,7 @@ func TestOriginCapped(t *testing.T) {
 		`"own_pages":{"bandwidth":20,"hits":1,"pages":null,"visits":null}}`
 
 	origin := Filter{Kind: kvstore.FileKind}.origin(kvstore.Counts{HitBandwidth: 49, Hits: 4}, readCounts{
-		listed: kvstore.Counts{HitBandwidth: 30, Hits: 2}, ownPages: kvstore.Counts{HitBandwidth: 20, Hits: 1},
+		listed: []kvstore.Counts{{HitBandwidth: 30, Hits: 2}}, ownPages: kvstore.Counts{HitBandwidth: 20, Hits: 1},
 	})
 
 	if got, err := json.Marshal(origin); err != nil || string(got) != want {

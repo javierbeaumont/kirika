@@ -30,7 +30,7 @@ type Origin struct {
 
 // Returns the origin of totals under f, read being what a read of the referrers counts.
 func (f Filter) origin(totals kvstore.Counts, read readCounts) *Origin {
-	referred := read.listed
+	referred := read.listed[0]
 	referred.Add(read.ownPages)
 
 	return &Origin{

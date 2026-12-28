@@ -51,12 +51,17 @@ func (f Filter) counters(counts kvstore.Counts) Counters {
 	return counters
 }
 
-// Returns the counters of counts that apply under f to a row or the total of a host's list, which has no visits.
-func (f Filter) listCounters(counts kvstore.Counts) ListCounters {
-	counters := f.counters(counts)
+// Returns the counters of counts that apply under f to a row or the total of a host's list, which has no visits. For
+// URLs, where visits apply, counts goes on with those of their entries and then of their exits.
+func (f Filter) listCounters(counts ...kvstore.Counts) ListCounters {
+	counters := ListCounters{Counters: f.counters(counts[0])}
 	counters.Visits = nil
 
-	return ListCounters{Counters: counters}
+	if len(counts) > 1 {
+		counters.Entries, counters.Exits = new(counts[1].Visits), new(counts[2].Visits)
+	}
+
+	return counters
 }
 
 // Reports whether pages apply under f: files have none.

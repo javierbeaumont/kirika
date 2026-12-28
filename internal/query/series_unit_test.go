@@ -71,7 +71,7 @@ func TestDays(t *testing.T) {
 		}
 	}
 
-	wantAsked := []storeRead{{"Series", site, "2000-01", kvstore.Filter(filter), kvstore.Days, 0}}
+	wantAsked := []storeRead{{"Series", site, "2000-01", kvstore.Filter(filter), kvstore.Days, readDimensions{}}}
 	if !slices.Equal(store.asked, wantAsked) {
 		t.Errorf("the store was asked %+v, want %+v", store.asked, wantAsked)
 	}
@@ -156,7 +156,7 @@ func TestHours(t *testing.T) {
 		}
 	}
 
-	wantAsked := []storeRead{{"Series", site, "2000-01", kvstore.Filter(filter), kvstore.Hours, 0}}
+	wantAsked := []storeRead{{"Series", site, "2000-01", kvstore.Filter(filter), kvstore.Hours, readDimensions{}}}
 	if !slices.Equal(store.asked, wantAsked) {
 		t.Errorf("the store was asked %+v, want %+v", store.asked, wantAsked)
 	}

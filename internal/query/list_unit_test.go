@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -178,7 +179,7 @@ func TestStatusCodesOfFiles(t *testing.T) {
 }
 
 // The first page of the referrers or the URLs has the rows with the most pages, ties by hits and then by key, at most
-// as many as asked. Its total and its row count are those of every row.
+// as many as asked. Its total and its row count are those of every row. Only the URLs have entries and exits.
 func TestFirstPage(t *testing.T) {
 	values := []valueCounts{
 		{"a", kvstore.Counts{HitBandwidth: 1, Hits: 9}},
@@ -196,10 +197,12 @@ func TestFirstPage(t *testing.T) {
 		mostHits  = `{"key":"d","bandwidth":1000,"hits":3,"pages":2,"visits":null,"entries":null,"exits":null}`
 	)
 
-	for name, dimension := range map[string]kvstore.Dimension{
-		"referrers": kvstore.Referrers, "urls": kvstore.URLs,
+	for name, visited := range map[string]string{
+		"referrers": `"entries":null,"exits":null`, "urls": `"entries":0,"exits":0`,
 	} {
-		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{dimension: values}}
+		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{
+			kvstore.Referrers: values, kvstore.URLs: values,
+		}}
 
 		for limit, rows := range map[int]string{
 			1: mostHits,
@@ -211,7 +214,7 @@ func TestFirstPage(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			want := fmt.Sprintf(head, limit, rows)
+			want := strings.ReplaceAll(fmt.Sprintf(head, limit, rows), `"entries":null,"exits":null`, visited)
 			if got, err := json.Marshal(list); err != nil || string(got) != want {
 				t.Errorf("the first %d %s are %s, %v, want %s", limit, name, got, err, want)
 			}
@@ -241,21 +244,27 @@ func TestFirstPageOfFiles(t *testing.T) {
 	}
 }
 
-// A list comes by the order asked, either way, and ties by its default order. By a counter that does not apply, every
-// row ties. The answer names the order and the page asked.
+// A list comes by the order asked, either way, and ties by its default order. The answer names the order and the page
+// asked.
 func TestPagedList(t *testing.T) {
-	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{kvstore.URLs: {
-		{"/a", kvstore.Counts{HitBandwidth: 30, Hits: 2, Pages: 1}},
-		{"/b", kvstore.Counts{HitBandwidth: 10, Hits: 5, Pages: 2}},
-		{"/c", kvstore.Counts{HitBandwidth: 30, Hits: 5, Pages: 1}},
-		{"/d", kvstore.Counts{HitBandwidth: 20, Hits: 9}},
-	}}}
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{
+		kvstore.URLs: {
+			{"/a", kvstore.Counts{HitBandwidth: 30, Hits: 2, Pages: 1}},
+			{"/b", kvstore.Counts{HitBandwidth: 10, Hits: 5, Pages: 2}},
+			{"/c", kvstore.Counts{HitBandwidth: 30, Hits: 5, Pages: 1}},
+			{"/d", kvstore.Counts{HitBandwidth: 20, Hits: 9}},
+		},
+		kvstore.Entries: {{"/a", kvstore.Counts{Visits: 3}}, {"/c", kvstore.Counts{Visits: 1}}},
+		kvstore.Exits:   {{"/a", kvstore.Counts{Visits: 1}}, {"/b", kvstore.Counts{Visits: 2}}},
+	}}
 
 	for order, want := range map[Order]string{
 		{Bandwidth, Ascending}:  "/b 5, /d 9, /c 5, /a 2",
 		{Bandwidth, Descending}: "/c 5, /a 2, /d 9, /b 5",
-		{Entries, Descending}:   "/b 5, /c 5, /a 2, /d 9",
-		{Exits, Ascending}:      "/b 5, /c 5, /a 2, /d 9",
+		{Entries, Ascending}:    "/b 5, /d 9, /c 5, /a 2",
+		{Entries, Descending}:   "/a 2, /c 5, /b 5, /d 9",
+		{Exits, Ascending}:      "/c 5, /d 9, /a 2, /b 5",
+		{Exits, Descending}:     "/b 5, /a 2, /c 5, /d 9",
 		{Hits, Ascending}:       "/a 2, /b 5, /c 5, /d 9",
 		{Hits, Descending}:      "/d 9, /b 5, /c 5, /a 2",
 		{Key, Ascending}:        "/a 2, /b 5, /c 5, /d 9",
@@ -282,6 +291,89 @@ func TestPagedList(t *testing.T) {
 	}
 }
 
+// Where visits apply, the URLs come with those that began and that ended at each, zero for none. Elsewhere both are
+// null, the store is not asked for them and every row ties by them.
+func TestPagedListVisits(t *testing.T) {
+	values := map[kvstore.Dimension][]valueCounts{
+		kvstore.URLs:    {{"/a", kvstore.Counts{Hits: 1}}, {"/b", kvstore.Counts{Hits: 2}}},
+		kvstore.Entries: {{"/a", kvstore.Counts{Visits: 5}}, {"/b", kvstore.Counts{Visits: 1}}},
+		kvstore.Exits:   {{"/a", kvstore.Counts{Visits: 4}}},
+	}
+
+	for _, tc := range []struct {
+		filter kvstore.Filter
+		read   readDimensions
+		want   []string // the key, entries and exits of each row, then of the total
+	}{
+		{
+			kvstore.Filter{},
+			readDimensions{kvstore.URLs, kvstore.Entries, kvstore.Exits},
+			[]string{"/a 5 4", "/b 1 0", " 6 4"},
+		},
+		{
+			kvstore.Filter{Status: kvstore.AllStatuses, Kind: kvstore.PageKind},
+			readDimensions{kvstore.URLs, kvstore.Entries, kvstore.Exits},
+			[]string{"/a 5 4", "/b 1 0", " 6 4"},
+		},
+		{
+			kvstore.Filter{Status: kvstore.Errors},
+			readDimensions{kvstore.URLs},
+			[]string{"/b null null", "/a null null", " null null"},
+		},
+		{
+			kvstore.Filter{Kind: kvstore.FileKind},
+			readDimensions{kvstore.URLs},
+			[]string{"/b null null", "/a null null", " null null"},
+		},
+	} {
+		store := &fixedStore{values: values}
+		order, page := Order{Entries, Descending}, Page{Limit: 2}
+
+		list, _, err := pagedList(store, site, monthOf(base), Filter(tc.filter), "urls", order, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := []string{}
+
+		for _, row := range append(list.Rows, Row{ListCounters: list.Total}) {
+			visits, err := json.Marshal([]*int64{row.Entries, row.Exits})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got = append(got, row.Key+" "+strings.ReplaceAll(strings.Trim(string(visits), "[]"), ",", " "))
+		}
+
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("the entries and exits of the URLs under %+v are %q, want %q", tc.filter, got, tc.want)
+		}
+
+		want := []storeRead{{"Breakdown", site, "2000-01", tc.filter, 0, tc.read}}
+		if !slices.Equal(store.asked, want) {
+			t.Errorf("the URLs under %+v asked %+v, want %+v", tc.filter, store.asked, want)
+		}
+	}
+}
+
+// A URL with only an exit is no row, but the total has its exit. One with only bytes is a row.
+func TestPagedListRows(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{
+		kvstore.URLs:  {{"/a", kvstore.Counts{Hits: 1}}, {"/c", kvstore.Counts{HitBandwidth: 1}}},
+		kvstore.Exits: {{"/a", kvstore.Counts{Visits: 2}}, {"/b", kvstore.Counts{Visits: 3}}},
+	}}
+
+	list, _, err := pagedList(store, site, monthOf(base), Filter{}, "urls", Order{Key, Ascending}, Page{Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := keysAndHits(list); got != "/a 1, /c 0" || list.RowCount != 2 || *list.Total.Exits != 5 {
+		t.Errorf("the URLs are %s, %d rows with %d exits, want /a 1, /c 0, 2 rows with 5", got, list.RowCount,
+			*list.Total.Exits)
+	}
+}
+
 // The referrers leave the host's own pages out of their rows, row count and total. The URLs keep them.
 func TestPagedListOwnPages(t *testing.T) {
 	values := []valueCounts{
@@ -302,7 +394,7 @@ func TestPagedListOwnPages(t *testing.T) {
 		},
 		{
 			"urls", "http://www.example.com/ 5, https://example.com/a 4, https://example.org/ 3", 3,
-			`{"bandwidth":120,"hits":12,"pages":10,"visits":null,"entries":null,"exits":null}`,
+			`{"bandwidth":120,"hits":12,"pages":10,"visits":null,"entries":0,"exits":0}`,
 		},
 	} {
 		order, page := Order{Bandwidth, Descending}, Page{Limit: 9}
@@ -326,12 +418,12 @@ func TestHostList(t *testing.T) {
 	filter := Filter{Audience: kvstore.Bots, Status: kvstore.AllStatuses}
 	order, page := Order{Key, Descending}, Page{Limit: 1, Offset: 1}
 
-	for name, dimension := range map[string]kvstore.Dimension{
-		"referrers": kvstore.Referrers, "urls": kvstore.URLs,
+	for name, dimensions := range map[string]readDimensions{
+		"referrers": {kvstore.Referrers}, "urls": {kvstore.URLs, kvstore.Entries, kvstore.Exits},
 	} {
 		for period, text := range map[Period]string{yearOf(base): "2000", monthOf(base): "2000-01"} {
 			store := &fixedStore{hosts: []string{"example.org", site}, values: map[kvstore.Dimension][]valueCounts{
-				dimension: {
+				dimensions[0]: {
 					{"a", kvstore.Counts{Hits: 1}}, {"b", kvstore.Counts{Hits: 2}}, {"c", kvstore.Counts{Hits: 3}},
 				},
 			}}
@@ -348,7 +440,8 @@ func TestHostList(t *testing.T) {
 			}
 
 			want := storeRead{
-				method: "Breakdown", host: site, period: text, filter: kvstore.Filter(filter), dimension: dimension,
+				method: "Breakdown", host: site, period: text, filter: kvstore.Filter(filter),
+				dimensions: dimensions,
 			}
 			if read := store.asked[len(store.asked)-1]; len(store.asked) != 2 || read != want {
 				t.Errorf("HostList of the %s over %s asked %+v, want the hosts and %+v", name, text, store.asked, want)
@@ -418,7 +511,7 @@ func TestFirstPageFails(t *testing.T) {
 	}}
 
 	got, counted, err := firstPage(store, site, monthOf(base), Filter{}, "urls", 1)
-	if err != errStore || got != nil || counted != (readCounts{}) {
+	if err != errStore || got != nil || !reflect.DeepEqual(counted, readCounts{}) {
 		t.Errorf("a first page whose read fails = %+v, %+v, %v, want only %v", got, counted, err, errStore)
 	}
 }

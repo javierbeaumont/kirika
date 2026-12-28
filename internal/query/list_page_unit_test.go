@@ -26,8 +26,6 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-
-	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
 // Returns a read of count rows in key order, pages and files by turns.
@@ -39,17 +37,17 @@ func alternating(count int) listRead {
 		rows[place] = Row{Key: fmt.Sprintf("/%07d", place), Hits: 1, Pages: &pages[place%2]}
 	}
 
-	return func(yield func(row Row)) (kvstore.Counts, error) {
+	return func(yield func(row Row)) error {
 		for _, row := range rows {
 			yield(row)
 		}
 
-		return kvstore.Counts{Hits: int64(count)}, nil
+		return nil
 	}
 }
 
 // The rows of any page are those a sort of the whole list puts there, near its start or far from it, and none past its
-// end. The number of rows and the sum are the whole list's.
+// end. The number of rows is the whole list's.
 func TestPageRows(t *testing.T) {
 	const count = 20000
 
@@ -63,7 +61,7 @@ func TestPageRows(t *testing.T) {
 	} {
 		var sorted []Row
 
-		if _, err := read(func(row Row) { sorted = append(sorted, row) }); err != nil {
+		if err := read(func(row Row) { sorted = append(sorted, row) }); err != nil {
 			t.Fatal(err)
 		}
 
@@ -87,10 +85,10 @@ func TestPageRows(t *testing.T) {
 			start := min(page.Offset, count)
 			want := sorted[start:min(start+page.Limit, count)]
 
-			rows, counted, total, err := pageRows(read, orders, page)
-			if err != nil || !slices.Equal(rows, want) || counted != count || total.Hits != count {
-				t.Errorf("%+v by %v has %d rows, %v, of %d and %d hits, want the sorted list's %d, of %d and %[8]d",
-					page, orders, len(rows), err, counted, total.Hits, len(want), count)
+			rows, counted, err := pageRows(read, orders, page)
+			if err != nil || !slices.Equal(rows, want) || counted != count {
+				t.Errorf("%+v by %v has %d rows, %v, of %d, want the sorted list's %d, of %d", page, orders, len(rows),
+					err, counted, len(want), count)
 			}
 		}
 	}
@@ -109,16 +107,16 @@ func TestFarRows(t *testing.T) {
 				want := keys[min(offset, count):min(offset+limit, count)]
 
 				for range 50 {
-					rows, counted, total, err := farRows(alternating(count), orders, Page{limit, offset}, sampled)
+					rows, counted, err := farRows(alternating(count), orders, Page{limit, offset}, sampled)
 
 					var got []string
 					for _, row := range rows {
 						got = append(got, row.Key)
 					}
 
-					if err != nil || !slices.Equal(got, want) || counted != count || total.Hits != count {
-						t.Fatalf("%d rows at %d by a sample of %d are %v, %v, of %d and %d hits, want %v of %d", limit,
-							offset, sampled, got, err, counted, total.Hits, want, count)
+					if err != nil || !slices.Equal(got, want) || counted != count {
+						t.Fatalf("%d rows at %d by a sample of %d are %v, %v, of %d, want %v of %d", limit, offset,
+							sampled, got, err, counted, want, count)
 					}
 				}
 			}
@@ -132,7 +130,7 @@ func TestPageRowsPastShortList(t *testing.T) {
 
 	for _, count := range []int{0, 1, 5} {
 		for _, offset := range []int{5, 5000} {
-			rows, counted, _, err := pageRows(alternating(count), orders, Page{Limit: 2, Offset: offset})
+			rows, counted, err := pageRows(alternating(count), orders, Page{Limit: 2, Offset: offset})
 			if err != nil || len(rows) != 0 || counted != count {
 				t.Errorf("the page at %d of %d rows has %v, %v, of %d, want none", offset, count, rows, err, counted)
 			}
@@ -156,7 +154,7 @@ func TestPageRowsMemory(t *testing.T) {
 
 		runtime.ReadMemStats(&before)
 
-		rows, _, _, err := pageRows(read, orders, Page{Limit: 25, Offset: offset})
+		rows, _, err := pageRows(read, orders, Page{Limit: 25, Offset: offset})
 
 		runtime.ReadMemStats(&after)
 
@@ -183,27 +181,27 @@ func TestPageRowsReads(t *testing.T) {
 
 		for failing := range tc.reads + 1 {
 			done := 0
-			read := func(yield func(row Row)) (kvstore.Counts, error) {
-				total, err := list(yield)
+			read := func(yield func(row Row)) error {
+				err := list(yield)
 				if done == failing {
 					err = errStore
 				}
 
 				done++
 
-				return total, err
+				return err
 			}
 
-			rows, count, total, err := pageRows(read, []Order{{Key, Ascending}}, Page{Limit: 1, Offset: tc.offset})
+			rows, count, err := pageRows(read, []Order{{Key, Ascending}}, Page{Limit: 1, Offset: tc.offset})
 
 			if failing == tc.reads {
 				if err != nil || done != tc.reads || cap(rows) > 2 {
 					t.Errorf("the page at %d of %d rows takes %d reads and has room for %d rows, %v, want %d and 2",
 						tc.offset, tc.count, done, cap(rows), err, tc.reads)
 				}
-			} else if err != errStore || rows != nil || count != 0 || total != (kvstore.Counts{}) {
-				t.Errorf("the page at %d of %d rows whose read %d fails = %v, %d, %+v, %v, want only %v", tc.offset,
-					tc.count, failing+1, rows, count, total, err, errStore)
+			} else if err != errStore || rows != nil || count != 0 {
+				t.Errorf("the page at %d of %d rows whose read %d fails = %v, %d, %v, want only %v", tc.offset,
+					tc.count, failing+1, rows, count, err, errStore)
 			}
 		}
 	}
