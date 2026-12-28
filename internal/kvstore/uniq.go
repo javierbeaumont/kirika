@@ -229,7 +229,8 @@ func (s *Snapshot) Unique(period string, filter Filter, hosts ...string) (uint64
 		return 0, fmt.Errorf("%w: %q", errDayUnique, period)
 	}
 
-	total := newSketch()
+	var total hyperloglog.Sketch // its first Merge copies the sketch, faster than merging into newSketch()
+
 	bucket := s.bucket(bktUniq)
 
 	for _, host := range hosts {
