@@ -22,7 +22,7 @@ package query
 import "github.com/javierbeaumont/kirika/internal/kvstore"
 
 // Origin is the traffic of a period that no external referrer sent: Direct is what the store holds with no referrer,
-// and OwnPages comes from the host's own pages. Neither has visits.
+// and OwnPages comes from each host's own pages. Neither has visits.
 type Origin struct {
 	Direct   Counters `json:"direct"`
 	OwnPages Counters `json:"own_pages"`

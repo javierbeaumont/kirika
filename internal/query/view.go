@@ -45,9 +45,9 @@ type Store interface {
 // View is the host, the period and the filter of a report, its totals, ratios and averages, what the filter leaves out,
 // each hour of the day added up over the days of the period, each day of a year or a month, each month of a year, the
 // origin of the traffic of a year or a month, and the lists of either: the kinds of client and the status codes, whole,
-// and the first rows of the URLs and the external referrers. A view of every host has no host, origin, referrers or
-// URLs. What a view does not have is nil, as is LeftOut under the filter that counts every request; in Ratios and
-// Averages, only the values can be nil. A month, a day or an hour still to come is nil unless it counts something.
+// and the first rows of the URLs and the external referrers. A view of every host has no host or URLs. What a view does
+// not have is nil, as is LeftOut under the filter that counts every request; in Ratios and Averages, only the values
+// can be nil. A month, a day or an hour still to come is nil unless it counts something.
 type View struct {
 	Averages  Averages          `json:"averages"`
 	Clients   *List             `json:"clients"`
@@ -80,7 +80,7 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 		return View{}, err
 	}
 
-	view, counted, err := periodView(store, []string{name}, period, filter, moment)
+	view, err := periodView(store, []string{name}, period, filter, rows, moment)
 	if err != nil {
 		return View{}, err
 	}
@@ -88,15 +88,7 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 	view.Host = &name
 
 	if period.Day == 0 {
-		var referred readCounts
-
-		if view.Referrers, referred, err = firstPage(store, name, period, filter, "referrers", rows); err != nil {
-			return View{}, err
-		}
-
-		view.Origin = filter.origin(counted, referred)
-
-		if view.URLs, _, err = firstPage(store, name, period, filter, "urls", rows); err != nil {
+		if view.URLs, _, err = firstPage(store, []string{name}, period, filter, "urls", rows); err != nil {
 			return View{}, err
 		}
 	}
@@ -104,9 +96,14 @@ func HostView(store Store, host string, period Period, filter Filter, rows int, 
 	return view, nil
 }
 
-// Overview returns the view of every host together over period under filter, as read at moment. A client is one unique
-// visitor, however many hosts it visits.
-func Overview(store Store, period Period, filter Filter, moment Moment) (View, error) {
+// Overview returns the view of every host together over period under filter, as read at moment, with the first
+// referrers, at most rows, which must be as in HostView. A client is one unique visitor, however many hosts it visits.
+// A page of one host is an own page to that host and an external referrer to those of another name, "www." aside.
+func Overview(store Store, period Period, filter Filter, rows int, moment Moment) (View, error) {
+	if err := checkRows(rows); err != nil {
+		return View{}, err
+	}
+
 	known, err := store.Hosts()
 	if err != nil {
 		return View{}, err
@@ -123,59 +120,66 @@ func Overview(store Store, period Period, filter Filter, moment Moment) (View, e
 		}
 	}
 
-	view, _, err := periodView(store, hosts, period, filter, moment)
-
-	return view, err
+	return periodView(store, hosts, period, filter, rows, moment)
 }
 
-// Returns the view of hosts together over period under filter, as read at moment, with no host, origin, referrers or
-// URLs, and its totals as the store counts them.
+// Returns the view of hosts together over period under filter, as read at moment, with the first referrers, at most
+// rows, and no host or URLs.
 func periodView(
-	store Store, hosts []string, period Period, filter Filter, moment Moment,
-) (view View, counted kvstore.Counts, err error) {
-	view = View{Filter: filter, Period: period}
+	store Store, hosts []string, period Period, filter Filter, rows int, moment Moment,
+) (View, error) {
+	view := View{Filter: filter, Period: period}
 
-	if counted, err = totals(store, hosts, period, filter); err != nil {
-		return View{}, kvstore.Counts{}, err
+	counted, err := totals(store, hosts, period, filter)
+	if err != nil {
+		return View{}, err
 	}
 
 	if view.Totals, err = periodCounters(store, hosts, period, filter, counted); err != nil {
-		return View{}, kvstore.Counts{}, err
+		return View{}, err
 	}
 
 	view.Ratios = filter.ratios(view.Totals)
 
 	if view.LeftOut, err = leftOut(store, hosts, period, filter, counted); err != nil {
-		return View{}, kvstore.Counts{}, err
+		return View{}, err
 	}
 
 	if view.Hours, err = hours(store, hosts, period, filter, moment); err != nil {
-		return View{}, kvstore.Counts{}, err
+		return View{}, err
 	}
 
 	if period.Day == 0 {
 		if view.Clients, err = clients(store, hosts, period, filter); err != nil {
-			return View{}, kvstore.Counts{}, err
+			return View{}, err
 		}
 
 		if view.Status, err = statusCodes(store, hosts, period, filter, counted); err != nil {
-			return View{}, kvstore.Counts{}, err
+			return View{}, err
 		}
 
+		var referred readCounts
+
+		if view.Referrers, referred, err = firstPage(store, hosts, period, filter, "referrers", rows); err != nil {
+			return View{}, err
+		}
+
+		view.Origin = filter.origin(counted, referred)
+
 		if view.Days, err = days(store, hosts, period, filter, moment); err != nil {
-			return View{}, kvstore.Counts{}, err
+			return View{}, err
 		}
 	}
 
 	if period.Month == 0 {
 		if view.Months, err = months(store, hosts, period, filter, moment); err != nil {
-			return View{}, kvstore.Counts{}, err
+			return View{}, err
 		}
 	}
 
 	view.Averages = averages(period, moment.Today, view.Days, view.Months)
 
-	return view, counted, nil
+	return view, nil
 }
 
 // Returns the counters of hosts over period under filter, added up.

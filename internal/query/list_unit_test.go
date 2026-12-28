@@ -211,7 +211,7 @@ func TestFirstPage(t *testing.T) {
 			3: mostHits + "," + tiedFirst + "," + tiedLast,
 			5: mostHits + "," + tiedFirst + "," + tiedLast + "," + noPages,
 		} {
-			list, _, err := firstPage(store, site, monthOf(base), Filter{}, name, limit)
+			list, _, err := firstPage(store, []string{site}, monthOf(base), Filter{}, name, limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +231,7 @@ func TestFirstPageOfFiles(t *testing.T) {
 		{"/a.css", kvstore.Counts{Hits: 1, Pages: 9}}, {"/b.css", kvstore.Counts{Hits: 2}},
 	}}}
 
-	list, _, err := firstPage(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, "urls", 2)
+	list, _, err := firstPage(store, []string{site}, monthOf(base), Filter{Kind: kvstore.FileKind}, "urls", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestPagedList(t *testing.T) {
 		for offset := range 5 {
 			page := Page{Limit: 2, Offset: offset}
 
-			list, _, err := pagedList(store, site, monthOf(base), Filter{}, "urls", order, page)
+			list, _, err := pagedList(store, []string{site}, monthOf(base), Filter{}, "urls", order, page)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +331,7 @@ func TestPagedListVisits(t *testing.T) {
 		store := &fixedStore{values: values}
 		order, page := Order{Entries, Descending}, Page{Limit: 2}
 
-		list, _, err := pagedList(store, site, monthOf(base), Filter(tc.filter), "urls", order, page)
+		list, _, err := pagedList(store, []string{site}, monthOf(base), Filter(tc.filter), "urls", order, page)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +365,9 @@ func TestPagedListRows(t *testing.T) {
 		kvstore.Exits: {{"/a", kvstore.Counts{Visits: 2}}, {"/b", kvstore.Counts{Visits: 3}}},
 	}}
 
-	list, _, err := pagedList(store, site, monthOf(base), Filter{}, "urls", Order{Key, Ascending}, Page{Limit: 3})
+	order, page := Order{Key, Ascending}, Page{Limit: 3}
+
+	list, _, err := pagedList(store, []string{site}, monthOf(base), Filter{}, "urls", order, page)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +375,29 @@ func TestPagedListRows(t *testing.T) {
 	if got := keysAndHits(list); got != "/a 1, /c 0" || list.RowCount != 2 || *list.Total.Exits != 5 {
 		t.Errorf("the URLs are %s, %d rows with %d exits, want /a 1, /c 0, 2 rows with 5", got, list.RowCount,
 			*list.Total.Exits)
+	}
+}
+
+// The URLs of several hosts have the hits, entries and exits of all of them.
+func TestPagedListHosts(t *testing.T) {
+	store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{ // of each host
+		kvstore.URLs:    {{"/a", kvstore.Counts{Hits: 1}}},
+		kvstore.Entries: {{"/a", kvstore.Counts{Visits: 2}}},
+		kvstore.Exits:   {{"/a", kvstore.Counts{Visits: 3}}},
+	}}
+
+	order, page := Order{Key, Ascending}, Page{Limit: 1}
+
+	list, _, err := pagedList(store, []string{site, "example.org"}, monthOf(base), Filter{}, "urls", order, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, one := range []ListCounters{list.Rows[0].ListCounters, list.Total} {
+		if one.Hits != 2 || *one.Entries != 4 || *one.Exits != 6 {
+			t.Errorf("the URL of two hosts has %d hits, %d entries and %d exits, want 2, 4 and 6", one.Hits,
+				*one.Entries, *one.Exits)
+		}
 	}
 }
 
@@ -401,7 +426,7 @@ func TestPagedListOwnPages(t *testing.T) {
 	} {
 		order, page := Order{Bandwidth, Descending}, Page{Limit: 9}
 
-		list, _, err := pagedList(store, site+":8443", monthOf(base), Filter{}, tc.name, order, page)
+		list, _, err := pagedList(store, []string{site + ":8443"}, monthOf(base), Filter{}, tc.name, order, page)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -415,6 +440,44 @@ func TestPagedListOwnPages(t *testing.T) {
 			t.Errorf("the %s are %s, %d rows of %s, %v, want %s, %d rows of %s", tc.name, got, list.RowCount, total,
 				err, tc.rows, tc.count, tc.total)
 		}
+	}
+}
+
+// The referrers of several hosts are added up in one read without each host's own pages, even one between two hosts it
+// is external to. An empty referrer counts as any other.
+func TestFirstPageHosts(t *testing.T) {
+	store := &fixedStore{hostValues: map[string]map[kvstore.Dimension][]valueCounts{
+		site: {kvstore.Referrers: {
+			{"", kvstore.Counts{Hits: 1}},
+			{"https://example.com/", kvstore.Counts{Hits: 6}},
+			{"https://news.example/", kvstore.Counts{Hits: 2}},
+			{"https://www.example.org/", kvstore.Counts{Hits: 4}},
+		}},
+		"example.org": {kvstore.Referrers: {
+			{"https://example.com/", kvstore.Counts{Hits: 3}},
+			{"https://news.example/", kvstore.Counts{Hits: 3}},
+			{"https://www.example.org/", kvstore.Counts{Hits: 8}},
+		}},
+		"site.example": {kvstore.Referrers: {{"https://www.example.org/", kvstore.Counts{Hits: 2}}}},
+	}}
+	hosts := []string{site, "example.org", "site.example"}
+
+	list, counted, err := firstPage(store, hosts, monthOf(base), Filter{}, "referrers", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "https://www.example.org/ 6, https://news.example/ 5, https://example.com/ 3,  1"
+	if got := keysAndHits(list); got != want || list.RowCount != 4 {
+		t.Errorf("the referrers of the hosts are %q, %d rows, want %q, 4 rows", got, list.RowCount, want)
+	}
+
+	if total, ownPages := list.Total.Hits, counted.ownPages.Hits; total != 15 || ownPages != 14 {
+		t.Errorf("the referrers of the hosts have %d hits and own pages %d, want 15 and 14", total, ownPages)
+	}
+
+	if len(store.asked) != 1 || store.asked[0].host != strings.Join(hosts, " ") {
+		t.Errorf("the referrers of the hosts ask %+v, want one read of all", store.asked)
 	}
 }
 
@@ -516,7 +579,7 @@ func TestFirstPageFails(t *testing.T) {
 		kvstore.URLs: {{"/", kvstore.Counts{Hits: 1}}},
 	}}
 
-	got, counted, err := firstPage(store, site, monthOf(base), Filter{}, "urls", 1)
+	got, counted, err := firstPage(store, []string{site}, monthOf(base), Filter{}, "urls", 1)
 	if err != errStore || got != nil || !reflect.DeepEqual(counted, readCounts{}) {
 		t.Errorf("a first page whose read fails = %+v, %+v, %v, want only %v", got, counted, err, errStore)
 	}

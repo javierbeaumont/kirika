@@ -114,17 +114,24 @@ func TestViewOfStore(t *testing.T) {
 }
 
 // The overview of a store adds up its hosts, each client kind and status code in one row. A client that visits two
-// hosts is one unique visitor, in the totals and in the month.
+// hosts is one unique visitor, in the totals and in the month. A page of one host is an own page to it and an external
+// referrer to the other.
 func TestOverviewOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	db := storeOf(t,
-		logparse.Event{ClientIP: "192.0.2.1", Host: "example.com", Path: "/", Size: 3, Status: 200, Time: now},
-		logparse.Event{ClientIP: "192.0.2.1", Host: "example.org", Path: "/", Size: 5, Status: 200, Time: now},
+		logparse.Event{
+			ClientIP: "192.0.2.1", Host: "example.com", Path: "/", Referer: "https://example.org/", Size: 3,
+			Status: 200, Time: now,
+		},
+		logparse.Event{
+			ClientIP: "192.0.2.1", Host: "example.org", Path: "/", Referer: "https://example.org/", Size: 5,
+			Status: 200, Time: now,
+		},
 	)
 
 	err := db.View(func(snapshot *kvstore.Snapshot) error {
-		view, err := Overview(snapshot, Period{Year: 2000}, Filter{}, MomentOf(now, db.Location()))
+		view, err := Overview(snapshot, Period{Year: 2000}, Filter{}, 25, MomentOf(now, db.Location()))
 		if err != nil {
 			return err
 		}
@@ -141,6 +148,16 @@ func TestOverviewOfStore(t *testing.T) {
 			{
 				"the status codes", view.Status.Rows,
 				`[{"key":"200","bandwidth":8,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}]`,
+			},
+			{
+				"the origin", view.Origin,
+				`{"direct":{"bandwidth":0,"hits":0,"pages":0,"visits":null},` +
+					`"own_pages":{"bandwidth":5,"hits":1,"pages":1,"visits":null}}`,
+			},
+			{
+				"the referrers", view.Referrers.Rows,
+				`[{"key":"https://example.org/","bandwidth":3,"hits":1,"pages":1,"visits":null,"entries":null,` +
+					`"exits":null}]`,
 			},
 			{"the totals", view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the month 1", view.Months[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},

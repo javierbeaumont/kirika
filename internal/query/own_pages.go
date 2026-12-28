@@ -51,6 +51,11 @@ func ownPage(referrer, site string) bool {
 
 // Returns host, as logparse.VHost gives it, without its port.
 func withoutPort(host string) string {
+	// Most hosts have no port, and the error of SplitHostPort is slow to make.
+	if !strings.Contains(host, ":") {
+		return host
+	}
+
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		return name
 	}

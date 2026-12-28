@@ -27,8 +27,8 @@ import (
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
-// The dimensions of each paged list of a host, in the order listCounters takes their counters: the one whose values are
-// the rows, then those that count only visits.
+// The dimensions of each paged list, in the order listCounters takes their counters: the one whose values are the rows,
+// then those that count only visits.
 var listDimensions = map[string][]kvstore.Dimension{
 	"referrers": {kvstore.Referrers},
 	"urls":      {kvstore.URLs, kvstore.Entries, kvstore.Exits},
@@ -99,7 +99,7 @@ func HostList(
 		return ListView{}, err
 	}
 
-	list, _, err := pagedList(store, known, period, filter, name, order, page)
+	list, _, err := pagedList(store, []string{known}, period, filter, name, order, page)
 	if err != nil {
 		return ListView{}, err
 	}
@@ -132,18 +132,18 @@ func statusCodes(store Store, hosts []string, period Period, filter Filter, tota
 	return wholeList("status", rows, filter.listCounters(totals)), nil
 }
 
-// Returns the first page of the list called name of host over period under filter, at most limit rows in its default
+// Returns the first page of the list called name of hosts over period under filter, at most limit rows in its default
 // order, and what a read of the list counts.
 func firstPage(
-	store Store, host string, period Period, filter Filter, name string, limit int,
+	store Store, hosts []string, period Period, filter Filter, name string, limit int,
 ) (list *List, counted readCounts, err error) {
-	return pagedList(store, host, period, filter, name, defaultOrders[name][0], Page{Limit: limit})
+	return pagedList(store, hosts, period, filter, name, defaultOrders[name][0], Page{Limit: limit})
 }
 
-// Returns page of the list called name of host over period under filter, by order and then by the list's default order,
-// and what a read of the list counts.
+// Returns page of the list called name of hosts over period under filter, by order and then by the list's default
+// order, and what a read of the list counts.
 func pagedList(
-	store Store, host string, period Period, filter Filter, name string, order Order, page Page,
+	store Store, hosts []string, period Period, filter Filter, name string, order Order, page Page,
 ) (list *List, counted readCounts, err error) {
 	dimensions := listDimensions[name]
 	if !filter.countsVisits() {
@@ -151,7 +151,7 @@ func pagedList(
 	}
 
 	read := func(yield func(row Row)) error {
-		counted, err = breakdown(store, host, period, filter, yield, dimensions...)
+		counted, err = breakdown(store, hosts, period, filter, yield, dimensions...)
 
 		return err
 	}
@@ -195,43 +195,75 @@ func everyRow(
 	return rows, total, nil
 }
 
-// The sums of what a read counts: the values read, in each dimension, and apart, the host's own pages, which the
+// The sums of what a read counts: the values read, in each dimension, and apart, each host's own pages, which the
 // referrers leave out.
 type readCounts struct {
 	listed   []kvstore.Counts
 	ownPages kvstore.Counts
 }
 
-// Calls yield with a row for each value that the first of dimensions counts for host over period under filter, but for
-// the host's own pages among the referrers. Returns the sums of both, with the values that only the other dimensions
-// count.
+// Calls yield with a row for each value that the first of dimensions counts for hosts together over period under
+// filter, but for each host's own pages among the referrers. Returns the sums of both, with the values that only the
+// other dimensions count.
 func breakdown(
-	store Store, host string, period Period, filter Filter, yield func(row Row), dimensions ...kvstore.Dimension,
+	store Store, hosts []string, period Period, filter Filter, yield func(row Row), dimensions ...kvstore.Dimension,
 ) (readCounts, error) {
+	var (
+		last, site string // the host read last, with its port and without it
+		key        string // the value being added up
+		sum        []kvstore.Counts
+	)
+
 	sums := readCounts{listed: make([]kvstore.Counts, len(dimensions))}
 
-	site := withoutPort(host)
+	finish := func() {
+		addCounts(sums.listed, sum)
 
-	add := func(value, _ string, counts []kvstore.Counts) {
+		// A visit open when the store's zone changed can have its exit in a month that does not count its last page.
+		if len(sum) != 0 && sum[0] != (kvstore.Counts{}) {
+			yield(Row{Key: key, ListCounters: filter.listCounters(sum...)})
+		}
+	}
+
+	add := func(value, host string, counts []kvstore.Counts) {
+		if host != last {
+			last, site = host, withoutPort(host)
+		}
+
 		if dimensions[0] == kvstore.Referrers && ownPage(value, site) {
 			sums.ownPages.Add(counts[0])
 
 			return
 		}
 
-		for place, one := range counts {
-			sums.listed[place].Add(one)
+		if value != key {
+			finish()
+
+			key, sum = value, sum[:0]
 		}
 
-		// A visit open when the store's zone changed can have its exit in a month that does not count its last page.
-		if counts[0] != (kvstore.Counts{}) {
-			yield(Row{Key: value, ListCounters: filter.listCounters(counts...)})
+		if len(sum) == 0 {
+			sum = append(sum, counts...)
+		} else {
+			addCounts(sum, counts)
 		}
 	}
 
-	err := store.Breakdown([]string{host}, period.String(), kvstore.Filter(filter), add, dimensions...)
+	err := store.Breakdown(hosts, period.String(), kvstore.Filter(filter), add, dimensions...)
+	if err != nil {
+		return readCounts{}, err
+	}
 
-	return sums, err
+	finish()
+
+	return sums, nil
+}
+
+// Adds each of counts to the one of sums in its place.
+func addCounts(sums, counts []kvstore.Counts) {
+	for place, one := range counts {
+		sums[place].Add(one)
+	}
 }
 
 // Returns a list of all of rows in the default order of the list called name.
