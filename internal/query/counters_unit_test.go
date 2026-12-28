@@ -32,8 +32,8 @@ import (
 func TestCounters(t *testing.T) {
 	const (
 		every    = `{"bandwidth":1,"hits":2,"pages":4,"visits":5}`
-		noPages  = `{"bandwidth":1,"hits":2,"pages":null,"visits":null}`
-		noVisits = `{"bandwidth":1,"hits":2,"pages":4,"visits":null}`
+		noPages  = `{"bandwidth":1,"hits":2}`
+		noVisits = `{"bandwidth":1,"hits":2,"pages":4}`
 	)
 
 	counts := kvstore.Counts{HitBandwidth: 1, Hits: 2, PageBandwidth: 3, Pages: 4, Visits: 5}
@@ -59,15 +59,16 @@ func TestCounters(t *testing.T) {
 	}
 }
 
-// Counters in JSON hold every counter by its name, and null for one that does not apply.
+// Counters in JSON hold by name every counter that applies, 0 included.
 func TestCountersJSON(t *testing.T) {
-	one, two := int64(1), int64(2)
+	zero, one, two := int64(0), int64(1), int64(2)
 
 	for _, tc := range []struct {
 		counters Counters
 		want     string
 	}{
-		{Counters{Bandwidth: 4, Hits: 3}, `{"bandwidth":4,"hits":3,"pages":null,"visits":null}`},
+		{Counters{Bandwidth: 4, Hits: 3}, `{"bandwidth":4,"hits":3}`},
+		{Counters{Pages: &zero, Visits: &zero}, `{"bandwidth":0,"hits":0,"pages":0,"visits":0}`},
 		{Counters{Bandwidth: 4, Hits: 3, Pages: &two, Visits: &one}, `{"bandwidth":4,"hits":3,"pages":2,"visits":1}`},
 	} {
 		got, err := json.Marshal(tc.counters)

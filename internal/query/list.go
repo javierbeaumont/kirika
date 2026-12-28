@@ -39,8 +39,8 @@ var listDimensions = map[string][]kvstore.Dimension{
 type ListCounters struct {
 	Counters
 
-	Entries *int64 `json:"entries"`
-	Exits   *int64 `json:"exits"`
+	Entries *int64 `json:"entries,omitempty"`
+	Exits   *int64 `json:"exits,omitempty"`
 }
 
 // Row is a value of a list with its counters and, only among the URLs of every host, its host.

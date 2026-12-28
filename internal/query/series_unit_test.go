@@ -56,14 +56,14 @@ func TestDays(t *testing.T) {
 	}
 
 	busy := map[int]string{
-		0:  `{"bandwidth":1,"hits":2,"pages":4,"visits":null,"unique_visitors":null}`,
-		30: `{"bandwidth":0,"hits":6,"pages":0,"visits":null,"unique_visitors":null}`,
+		0:  `{"bandwidth":1,"hits":2,"pages":4}`,
+		30: `{"bandwidth":0,"hits":6,"pages":0}`,
 	}
 
 	for place, counters := range got {
 		want, ok := busy[place]
 		if !ok {
-			want = `{"bandwidth":0,"hits":0,"pages":0,"visits":null,"unique_visitors":null}`
+			want = `{"bandwidth":0,"hits":0,"pages":0}`
 		}
 
 		if text, err := json.Marshal(counters); err != nil || string(text) != want {
@@ -140,15 +140,15 @@ func TestHours(t *testing.T) {
 	}
 
 	busy := map[int]string{
-		0:  `{"bandwidth":1,"hits":2,"pages":4,"visits":null,"unique_visitors":null}`,
-		5:  `{"bandwidth":110,"hits":220,"pages":330,"visits":null,"unique_visitors":null}`,
-		23: `{"bandwidth":0,"hits":6,"pages":0,"visits":null,"unique_visitors":null}`,
+		0:  `{"bandwidth":1,"hits":2,"pages":4}`,
+		5:  `{"bandwidth":110,"hits":220,"pages":330}`,
+		23: `{"bandwidth":0,"hits":6,"pages":0}`,
 	}
 
 	for hour, counters := range got {
 		want, ok := busy[hour]
 		if !ok {
-			want = `{"bandwidth":0,"hits":0,"pages":0,"visits":null,"unique_visitors":null}`
+			want = `{"bandwidth":0,"hits":0,"pages":0}`
 		}
 
 		if text, err := json.Marshal(counters); err != nil || string(text) != want {

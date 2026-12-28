@@ -21,19 +21,19 @@ package query
 
 import "github.com/javierbeaumont/kirika/internal/kvstore"
 
-// Counters are the counters of anything counted. One that does not apply is nil, which JSON holds as null.
+// Counters are the counters of anything counted. One that does not apply is nil, which the JSON leaves out.
 type Counters struct {
 	Bandwidth int64  `json:"bandwidth"`
 	Hits      int64  `json:"hits"`
-	Pages     *int64 `json:"pages"`
-	Visits    *int64 `json:"visits"`
+	Pages     *int64 `json:"pages,omitempty"`
+	Visits    *int64 `json:"visits,omitempty"`
 }
 
 // TimeCounters are the counters of a period or of an hour of the day.
 type TimeCounters struct {
 	Counters
 
-	UniqueVisitors *int64 `json:"unique_visitors"`
+	UniqueVisitors *int64 `json:"unique_visitors,omitempty"`
 }
 
 // Returns the counters of counts that apply under f.

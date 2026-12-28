@@ -213,17 +213,15 @@ func TestHostViewRefusesRows(t *testing.T) {
 // ratios. Only a year or a month of anything but files has unique visitors.
 func TestHostView(t *testing.T) {
 	const (
-		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5,"unique_visitors":null}`
+		day      = `{"bandwidth":1,"hits":2,"pages":4,"visits":5}`
 		every    = `{"bandwidth":1,"hits":2,"pages":4,"visits":5,"unique_visitors":6}`
-		files    = `{"bandwidth":1,"hits":2,"pages":null,"visits":null,"unique_visitors":null}`
-		noVisits = `{"bandwidth":1,"hits":2,"pages":4,"visits":null,"unique_visitors":6}`
+		files    = `{"bandwidth":1,"hits":2}`
+		noVisits = `{"bandwidth":1,"hits":2,"pages":4,"unique_visitors":6}`
 		zeros    = `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":0}`
 
-		dayRatios = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8,` +
-			`"visits_per_unique_visitor":null}`
-		noRatios = `{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-			`"visits_per_unique_visitor":null}`
-		ratios = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8,` +
+		dayRatios = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8}`
+		noRatios  = `{}`
+		ratios    = `{"hits_per_visit":0.4,"kilobytes_per_visit":0,"pages_per_visit":0.8,` +
 			`"visits_per_unique_visitor":0.83}`
 	)
 
@@ -285,14 +283,14 @@ func TestHostViewLeftOut(t *testing.T) {
 		{
 			Filter{},
 			kvstore.Counts{HitBandwidth: 60, Hits: 20, PageBandwidth: 25, Pages: 15, Visits: 4},
-			`{"bandwidth":40,"hits":30,"pages":5,"visits":null}`,
+			`{"bandwidth":40,"hits":30,"pages":5}`,
 		},
 		{
 			Filter{Audience: kvstore.AllAudiences, Kind: kvstore.FileKind, Status: kvstore.AllStatuses},
 			kvstore.Counts{HitBandwidth: 70, Hits: 30},
-			`{"bandwidth":30,"hits":20,"pages":20,"visits":null}`,
+			`{"bandwidth":30,"hits":20,"pages":20}`,
 		},
-		{Filter{Audience: kvstore.Bots}, all, `{"bandwidth":0,"hits":0,"pages":0,"visits":null}`},
+		{Filter{Audience: kvstore.Bots}, all, `{"bandwidth":0,"hits":0,"pages":0}`},
 		{Filter{Audience: kvstore.AllAudiences, Status: kvstore.AllStatuses}, all, "null"},
 	} {
 		for period, text := range map[Period]string{
@@ -383,20 +381,17 @@ func TestHostViewOrigin(t *testing.T) {
 		{
 			Filter{},
 			referrers,
-			`{"direct":{"bandwidth":40,"hits":9,"pages":4,"visits":null},` +
-				`"own_pages":{"bandwidth":30,"hits":6,"pages":4,"visits":null}}`,
+			`{"direct":{"bandwidth":40,"hits":9,"pages":4},"own_pages":{"bandwidth":30,"hits":6,"pages":4}}`,
 		},
 		{
 			Filter{Kind: kvstore.FileKind},
 			referrers,
-			`{"direct":{"bandwidth":40,"hits":9,"pages":null,"visits":null},` +
-				`"own_pages":{"bandwidth":30,"hits":6,"pages":null,"visits":null}}`,
+			`{"direct":{"bandwidth":40,"hits":9},"own_pages":{"bandwidth":30,"hits":6}}`,
 		},
 		{
 			Filter{},
 			nil,
-			`{"direct":{"bandwidth":100,"hits":20,"pages":10,"visits":null},` +
-				`"own_pages":{"bandwidth":0,"hits":0,"pages":0,"visits":null}}`,
+			`{"direct":{"bandwidth":100,"hits":20,"pages":10},"own_pages":{"bandwidth":0,"hits":0,"pages":0}}`,
 		},
 	} {
 		for period, text := range map[Period]string{yearOf(base): "2000", monthOf(base): "2000-01"} {
@@ -575,8 +570,8 @@ func TestHostViewFails(t *testing.T) {
 // reads one host as often as the other.
 func TestOverview(t *testing.T) {
 	const (
-		all    = `{"bandwidth":8,"hits":12,"pages":10,"visits":null}`
-		each   = `{"bandwidth":2,"hits":4,"pages":8,"visits":10,"unique_visitors":null}`
+		all    = `{"bandwidth":8,"hits":12,"pages":10}`
+		each   = `{"bandwidth":2,"hits":4,"pages":8,"visits":10}`
 		unique = `{"bandwidth":2,"hits":4,"pages":8,"visits":10,"unique_visitors":7}`
 	)
 
@@ -615,7 +610,7 @@ func TestOverview(t *testing.T) {
 			{"traffic left out", view.LeftOut, all},
 			{"hits per visit", view.Ratios.HitsPerVisit, "0.4"},
 			{"hour 0", view.Hours[0], each},
-			{"hour 23", view.Hours[23], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
+			{"hour 23", view.Hours[23], `{"bandwidth":0,"hits":0,"pages":0,"visits":0}`},
 			{"day 1", view.Days[:min(1, len(view.Days))], tc.day},
 			{"hits of a day on average", view.Averages.Daily.Hits, tc.daily},
 			{"month 1", view.Months[:min(1, len(view.Months))], tc.month},
@@ -663,16 +658,16 @@ func TestOverviewFilter(t *testing.T) {
 func TestOverviewLists(t *testing.T) {
 	const (
 		clients = `{"sort":"hits","dir":"desc","limit":3,"offset":0,"row_count":3,"rows":[` +
-			`{"key":"bot","bandwidth":50,"hits":7,"pages":5,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"desktop","bandwidth":20,"hits":6,"pages":2,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"mobile","bandwidth":40,"hits":5,"pages":4,"visits":null,"entries":null,"exits":null}],` +
-			`"total":{"bandwidth":110,"hits":18,"pages":11,"visits":null,"entries":null,"exits":null}}`
+			`{"key":"bot","bandwidth":50,"hits":7,"pages":5},` +
+			`{"key":"desktop","bandwidth":20,"hits":6,"pages":2},` +
+			`{"key":"mobile","bandwidth":40,"hits":5,"pages":4}],` +
+			`"total":{"bandwidth":110,"hits":18,"pages":11}}`
 		status = `{"sort":"key","dir":"asc","limit":4,"offset":0,"row_count":4,"rows":[` +
-			`{"key":"","bandwidth":6,"hits":4,"pages":1,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"200","bandwidth":50,"hits":7,"pages":5,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"304","bandwidth":40,"hits":5,"pages":4,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"404","bandwidth":20,"hits":6,"pages":2,"visits":null,"entries":null,"exits":null}],` +
-			`"total":{"bandwidth":116,"hits":22,"pages":12,"visits":null,"entries":null,"exits":null}}`
+			`{"key":"","bandwidth":6,"hits":4,"pages":1},` +
+			`{"key":"200","bandwidth":50,"hits":7,"pages":5},` +
+			`{"key":"304","bandwidth":40,"hits":5,"pages":4},` +
+			`{"key":"404","bandwidth":20,"hits":6,"pages":2}],` +
+			`"total":{"bandwidth":116,"hits":22,"pages":12}}`
 	)
 
 	var (
@@ -723,14 +718,11 @@ func TestOverviewLists(t *testing.T) {
 // another name, "www." aside. Its origin is the sum of its hosts'. A day has neither.
 func TestOverviewReferrers(t *testing.T) {
 	const (
-		origin = `{"direct":{"bandwidth":6,"hits":3,"pages":2,"visits":null},` +
-			`"own_pages":{"bandwidth":50,"hits":5,"pages":3,"visits":null}}`
+		origin    = `{"direct":{"bandwidth":6,"hits":3,"pages":2},"own_pages":{"bandwidth":50,"hits":5,"pages":3}}`
 		referrers = `{"sort":"pages","dir":"desc","limit":2,"offset":0,"row_count":3,"rows":[` +
-			`{"key":"https://news.example/","bandwidth":80,"hits":8,"pages":7,"visits":null,"entries":null,` +
-			`"exits":null},` +
-			`{"key":"https://www.example.com/","bandwidth":60,"hits":6,"pages":5,"visits":null,"entries":null,` +
-			`"exits":null}],` +
-			`"total":{"bandwidth":160,"hits":16,"pages":13,"visits":null,"entries":null,"exits":null}}`
+			`{"key":"https://news.example/","bandwidth":80,"hits":8,"pages":7},` +
+			`{"key":"https://www.example.com/","bandwidth":60,"hits":6,"pages":5}],` +
+			`"total":{"bandwidth":160,"hits":16,"pages":13}}`
 	)
 
 	hostValues := map[string]map[kvstore.Dimension][]valueCounts{
@@ -775,9 +767,9 @@ func TestOverviewReferrers(t *testing.T) {
 // Overview has a URL for each path of each of its hosts, and the total of them all. A day has none.
 func TestOverviewURLs(t *testing.T) {
 	const urls = `{"sort":"pages","dir":"desc","limit":2,"offset":0,"row_count":3,"rows":[` +
-		`{"host":"example.org","key":"/","bandwidth":20,"hits":4,"pages":4,"visits":null,"entries":6,"exits":0},` +
-		`{"host":"example.com","key":"/","bandwidth":10,"hits":3,"pages":3,"visits":null,"entries":5,"exits":0}],` +
-		`"total":{"bandwidth":31,"hits":8,"pages":8,"visits":null,"entries":11,"exits":0}}`
+		`{"host":"example.org","key":"/","bandwidth":20,"hits":4,"pages":4,"entries":6,"exits":0},` +
+		`{"host":"example.com","key":"/","bandwidth":10,"hits":3,"pages":3,"entries":5,"exits":0}],` +
+		`"total":{"bandwidth":31,"hits":8,"pages":8,"entries":11,"exits":0}}`
 
 	for period, want := range map[Period]string{yearOf(base): urls, monthOf(base): urls, dayOf(base): "null"} {
 		store := &fixedStore{
@@ -857,7 +849,7 @@ func TestOverviewOfNoHosts(t *testing.T) {
 	}
 
 	const (
-		none   = `{"bandwidth":0,"hits":0,"pages":0,"visits":null}`
+		none   = `{"bandwidth":0,"hits":0,"pages":0}`
 		totals = `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":0}`
 	)
 
@@ -910,25 +902,36 @@ func TestOverviewFails(t *testing.T) {
 	}
 }
 
-// A view in JSON holds each of its parts by name, and null for a list, a series or an hour left out.
+// A view in JSON holds by name each part it has and leaves out the others. In a series, a nil time is null.
 func TestViewJSON(t *testing.T) {
-	view := View{
-		Host: new(site), Period: monthOf(base), Status: &List{RowCount: 2},
-		Totals: TimeCounters{UniqueVisitors: new(int64(1))},
-	}
+	const (
+		counters = `{"bandwidth":0,"hits":0}`
+		list     = `{"sort":"","dir":"","limit":0,"offset":0,"row_count":0,"rows":[],"total":` + counters + `}`
+	)
 
-	none := `{"bandwidth":null,"hits":null,"pages":null,"unique_visitors":null,"visits":null}`
-	want := `{"averages":{"daily":` + none + `,"monthly":` + none + `,"weekdays":[` + strings.Repeat(none+",", 6) +
-		none + `]},"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
-		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"left_out":null,"months":null,"origin":null,"period":"2000-01",` +
-		`"ratios":{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-		`"visits_per_unique_visitor":null},"referrers":null,` +
-		`"status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
-		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},` +
-		`"totals":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"unique_visitors":1},"urls":null}`
+	hours := `"hours":[` + strings.Repeat("null,", 23) + `null]`
+	filter := `"filter":{"audience":"humans","kind":"all","status":"correct"}`
 
-	if got, err := json.Marshal(view); err != nil || string(got) != want {
-		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)
+	for _, tc := range []struct {
+		view View
+		want string
+	}{
+		{View{Period: monthOf(base)}, `{` + filter + `,` + hours + `,"period":"2000-01","totals":` + counters + `}`},
+		{
+			View{
+				Averages: Averages{Daily: TimeAverages{Hits: new(float64(1))}}, Clients: &List{},
+				Days: []*TimeCounters{nil}, Host: new(site), LeftOut: &Counters{}, Months: []*TimeCounters{nil},
+				Origin: &Origin{}, Period: yearOf(base), Ratios: Ratios{HitsPerVisit: new(float64(2))},
+				Referrers: &List{}, Status: &List{}, URLs: &List{},
+			},
+			`{"averages":{"daily":{"hits":1}},"clients":` + list + `,"days":[null],` + filter +
+				`,"host":"example.com",` + hours + `,"left_out":` + counters + `,"months":[null],"origin":{"direct":` +
+				counters + `,"own_pages":` + counters + `},"period":"2000","ratios":{"hits_per_visit":2},"referrers":` +
+				list + `,"status":` + list + `,"totals":` + counters + `,"urls":` + list + `}`,
+		},
+	} {
+		if got, err := json.Marshal(tc.view); err != nil || string(got) != tc.want {
+			t.Errorf("JSON of a view of %s is %s, %v, want %s", tc.view.Period, got, err, tc.want)
+		}
 	}
 }

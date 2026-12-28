@@ -83,21 +83,21 @@ func TestViewOfStore(t *testing.T) {
 			want string
 		}{
 			{"the host", view.Host, `"example.com"`},
-			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0,"unique_visitors":null}`},
-			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
+			{"the hour 16", view.Hours[16], `{"bandwidth":0,"hits":0,"pages":0,"visits":0}`},
+			{"the hour 17", view.Hours[17], `{"bandwidth":3,"hits":1,"pages":1,"visits":1}`},
 			{"the hour 18", view.Hours[18], "null"},
-			{"the day 1", view.Days[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":null}`},
+			{"the day 1", view.Days[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1}`},
 			{"the day 2", view.Days[1], "null"},
 			{"the month 1", view.Months[0], `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 			{"the month 2", view.Months[1], "null"},
-			{"the traffic left out", view.LeftOut, `{"bandwidth":5,"hits":1,"pages":0,"visits":null}`},
+			{"the traffic left out", view.LeftOut, `{"bandwidth":5,"hits":1,"pages":0}`},
 			{
 				"the average of a month", view.Averages.Monthly,
 				`{"bandwidth":3,"hits":1,"pages":1,"unique_visitors":1,"visits":1}`,
 			},
 			{
 				"the average of a Saturday", view.Averages.Weekdays[5],
-				`{"bandwidth":3,"hits":1,"pages":1,"unique_visitors":null,"visits":1}`,
+				`{"bandwidth":3,"hits":1,"pages":1,"visits":1}`,
 			},
 			{"the totals", view.Totals, `{"bandwidth":3,"hits":1,"pages":1,"visits":1,"unique_visitors":1}`},
 		} {
@@ -143,33 +143,29 @@ func TestOverviewOfStore(t *testing.T) {
 		}{
 			{
 				"the clients", view.Clients.Rows,
-				`[{"key":"unknown","bandwidth":8,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}]`,
+				`[{"key":"unknown","bandwidth":8,"hits":2,"pages":2}]`,
 			},
 			{
 				"the status codes", view.Status.Rows,
-				`[{"key":"200","bandwidth":8,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}]`,
+				`[{"key":"200","bandwidth":8,"hits":2,"pages":2}]`,
 			},
 			{
 				"the origin", view.Origin,
-				`{"direct":{"bandwidth":0,"hits":0,"pages":0,"visits":null},` +
-					`"own_pages":{"bandwidth":5,"hits":1,"pages":1,"visits":null}}`,
+				`{"direct":{"bandwidth":0,"hits":0,"pages":0},"own_pages":{"bandwidth":5,"hits":1,"pages":1}}`,
 			},
 			{
 				"the referrers", view.Referrers.Rows,
-				`[{"key":"https://example.org/","bandwidth":3,"hits":1,"pages":1,"visits":null,"entries":null,` +
-					`"exits":null}]`,
+				`[{"key":"https://example.org/","bandwidth":3,"hits":1,"pages":1}]`,
 			},
 			{
 				"the URLs", view.URLs.Rows,
-				`[{"host":"example.com","key":"/","bandwidth":3,"hits":1,"pages":1,"visits":null,"entries":1,` +
-					`"exits":0},` +
-					`{"host":"example.org","key":"/","bandwidth":5,"hits":1,"pages":1,"visits":null,"entries":1,` +
-					`"exits":0}]`,
+				`[{"host":"example.com","key":"/","bandwidth":3,"hits":1,"pages":1,"entries":1,"exits":0},` +
+					`{"host":"example.org","key":"/","bandwidth":5,"hits":1,"pages":1,"entries":1,"exits":0}]`,
 			},
 			{"the totals", view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the month 1", view.Months[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
-			{"the day 1", view.Days[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
-			{"the hour 0", view.Hours[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
+			{"the day 1", view.Days[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2}`},
+			{"the hour 0", view.Hours[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2}`},
 		} {
 			if got, err := json.Marshal(tc.got); err != nil || string(got) != tc.want {
 				t.Errorf("%s of the overview: %s, %v, want %s", tc.name, got, err, tc.want)
@@ -303,9 +299,9 @@ func TestVisitsOfURLs(t *testing.T) {
 			return err
 		}
 
-		const want = `[{"key":"/out","bandwidth":0,"hits":1,"pages":1,"visits":null,"entries":0,"exits":1},` +
-			`{"key":"/in","bandwidth":0,"hits":2,"pages":2,"visits":null,"entries":2,"exits":0}] ` +
-			`{"bandwidth":0,"hits":3,"pages":3,"visits":null,"entries":2,"exits":1}`
+		const want = `[{"key":"/out","bandwidth":0,"hits":1,"pages":1,"entries":0,"exits":1},` +
+			`{"key":"/in","bandwidth":0,"hits":2,"pages":2,"entries":2,"exits":0}] ` +
+			`{"bandwidth":0,"hits":3,"pages":3,"entries":2,"exits":1}`
 
 		rows, err := json.Marshal(view.List.Rows)
 		if err != nil {

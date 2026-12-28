@@ -100,7 +100,7 @@ func TestAverages(t *testing.T) {
 	}
 }
 
-// Each counter has its average, truncated, or null if it does not apply or there is nothing to average. A sum may not
+// Each counter has its average, truncated, or none if it does not apply or there is nothing to average. A sum may not
 // fit in a counter.
 func TestTimeAverages(t *testing.T) {
 	number := func(value int64) *int64 { return &value }
@@ -109,7 +109,7 @@ func TestTimeAverages(t *testing.T) {
 		counters []*TimeCounters
 		want     string
 	}{
-		{nil, `{"bandwidth":null,"hits":null,"pages":null,"unique_visitors":null,"visits":null}`},
+		{nil, "{}"},
 		{
 			[]*TimeCounters{
 				{Bandwidth: 5, Hits: 4, Pages: number(3), Visits: number(2), UniqueVisitors: number(1)},
@@ -118,17 +118,35 @@ func TestTimeAverages(t *testing.T) {
 			},
 			`{"bandwidth":3.66,"hits":2.33,"pages":1.66,"unique_visitors":0.33,"visits":0.66}`,
 		},
-		{
-			[]*TimeCounters{{Bandwidth: 5, Hits: 4}},
-			`{"bandwidth":5,"hits":4,"pages":null,"unique_visitors":null,"visits":null}`,
-		},
+		{[]*TimeCounters{{Bandwidth: 5, Hits: 4}}, `{"bandwidth":5,"hits":4}`},
 		{
 			[]*TimeCounters{{Bandwidth: math.MaxInt64}, {Bandwidth: math.MaxInt64}},
-			`{"bandwidth":9223372036854776000,"hits":0,"pages":null,"unique_visitors":null,"visits":null}`,
+			`{"bandwidth":9223372036854776000,"hits":0}`,
 		},
 	} {
 		if got, err := json.Marshal(timeAverages(tc.counters)); err != nil || string(got) != tc.want {
 			t.Errorf("the averages of %d counters are %s, %v, want %s", len(tc.counters), got, err, tc.want)
+		}
+	}
+}
+
+// Averages in JSON leave out each part with no value. If a day of the week has one, the others keep their places.
+func TestAveragesJSON(t *testing.T) {
+	zero := new(float64(0))
+
+	for _, tc := range []struct {
+		averages Averages
+		want     string
+	}{
+		{Averages{}, "{}"},
+		{
+			Averages{Daily: TimeAverages{Hits: zero}, Weekdays: [7]TimeAverages{1: {Hits: zero}}},
+			`{"daily":{"hits":0},"weekdays":[{},{"hits":0},{},{},{},{},{}]}`,
+		},
+		{Averages{Monthly: TimeAverages{Pages: zero}}, `{"monthly":{"pages":0}}`},
+	} {
+		if got, err := json.Marshal(tc.averages); err != nil || string(got) != tc.want {
+			t.Errorf("JSON of averages is %s, %v, want %s", got, err, tc.want)
 		}
 	}
 }

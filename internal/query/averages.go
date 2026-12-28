@@ -25,20 +25,22 @@ import "math/big"
 // today and with today's month whole. Days and months with no traffic count too, as days do in AWStats:
 // https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L21677-L21713
 // https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L14451-L14499
+//
+// The JSON leaves out a part with no value, and a day of the week with none is {}.
 type Averages struct {
-	Daily    TimeAverages    `json:"daily"`
-	Monthly  TimeAverages    `json:"monthly"`
-	Weekdays [7]TimeAverages `json:"weekdays"`
+	Daily    TimeAverages    `json:"daily,omitzero"`
+	Monthly  TimeAverages    `json:"monthly,omitzero"`
+	Weekdays [7]TimeAverages `json:"weekdays,omitzero"`
 }
 
 // TimeAverages are the averages of several TimeCounters, truncated to 2 decimals. One that does not apply, or with
 // nothing to divide by, is nil.
 type TimeAverages struct {
-	Bandwidth      *float64 `json:"bandwidth"`
-	Hits           *float64 `json:"hits"`
-	Pages          *float64 `json:"pages"`
-	UniqueVisitors *float64 `json:"unique_visitors"`
-	Visits         *float64 `json:"visits"`
+	Bandwidth      *float64 `json:"bandwidth,omitempty"`
+	Hits           *float64 `json:"hits,omitempty"`
+	Pages          *float64 `json:"pages,omitempty"`
+	UniqueVisitors *float64 `json:"unique_visitors,omitempty"`
+	Visits         *float64 `json:"visits,omitempty"`
 }
 
 // Returns the averages of the days and the months of period up to today.

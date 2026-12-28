@@ -30,10 +30,10 @@ import (
 //
 // One that does not apply, or with nothing to divide by, is nil.
 type Ratios struct {
-	HitsPerVisit           *float64 `json:"hits_per_visit"`
-	KilobytesPerVisit      *float64 `json:"kilobytes_per_visit"`
-	PagesPerVisit          *float64 `json:"pages_per_visit"`
-	VisitsPerUniqueVisitor *float64 `json:"visits_per_unique_visitor"`
+	HitsPerVisit           *float64 `json:"hits_per_visit,omitempty"`
+	KilobytesPerVisit      *float64 `json:"kilobytes_per_visit,omitempty"`
+	PagesPerVisit          *float64 `json:"pages_per_visit,omitempty"`
+	VisitsPerUniqueVisitor *float64 `json:"visits_per_unique_visitor,omitempty"`
 }
 
 // Returns the ratios of totals, the counters of a period under f. They apply only to correct requests: the others add

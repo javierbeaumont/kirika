@@ -43,8 +43,8 @@ func keysAndHits(list *List) string {
 	return strings.Join(rows, ", ")
 }
 
-// A list in JSON holds its order and its page beside its rows, null for a counter that does not apply and "" for the
-// key of a row that has none. A row with no host leaves it out.
+// A list in JSON holds its order and its page beside its rows, and "" for the key of a row that has none. A row leaves
+// out the host and the counters it does not have.
 func TestListMarshalJSON(t *testing.T) {
 	entries, exits, pages, visits := int64(2), int64(3), int64(5), int64(6)
 
@@ -55,9 +55,7 @@ func TestListMarshalJSON(t *testing.T) {
 	}
 
 	want := `{"sort":"pages","dir":"desc","limit":7,"offset":8,"row_count":9,` +
-		`"rows":[{"host":"example.com","key":"/","bandwidth":10,"hits":11,"pages":null,"visits":null,"entries":null,` +
-		`"exits":null},` +
-		`{"key":"","bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}],` +
+		`"rows":[{"host":"example.com","key":"/","bandwidth":10,"hits":11},{"key":"","bandwidth":0,"hits":0}],` +
 		`"total":{"bandwidth":1,"hits":4,"pages":5,"visits":6,"entries":2,"exits":3}}`
 
 	got, err := json.Marshal(list)
@@ -69,7 +67,7 @@ func TestListMarshalJSON(t *testing.T) {
 // A list with no rows holds an empty array in JSON, whether its rows are nil or empty.
 func TestListMarshalJSONNoRows(t *testing.T) {
 	const want = `{"sort":"","dir":"","limit":0,"offset":0,"row_count":0,"rows":[],` +
-		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}}`
+		`"total":{"bandwidth":0,"hits":0}}`
 
 	for _, list := range []List{{}, {Rows: []Row{}}} {
 		got, err := json.Marshal(list)
@@ -94,10 +92,10 @@ func TestClients(t *testing.T) {
 	}
 
 	want := `{"sort":"hits","dir":"desc","limit":3,"offset":0,"row_count":3,"rows":[` +
-		`{"key":"desktop","bandwidth":10,"hits":5,"pages":3,"visits":null,"entries":null,"exits":null},` +
-		`{"key":"bot","bandwidth":1,"hits":2,"pages":1,"visits":null,"entries":null,"exits":null},` +
-		`{"key":"mobile","bandwidth":100,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}],` +
-		`"total":{"bandwidth":111,"hits":9,"pages":6,"visits":null,"entries":null,"exits":null}}`
+		`{"key":"desktop","bandwidth":10,"hits":5,"pages":3},` +
+		`{"key":"bot","bandwidth":1,"hits":2,"pages":1},` +
+		`{"key":"mobile","bandwidth":100,"hits":2,"pages":2}],` +
+		`"total":{"bandwidth":111,"hits":9,"pages":6}}`
 
 	if got, err := json.Marshal(list); err != nil || string(got) != want {
 		t.Errorf("the clients are %s, %v, want %s", got, err, want)
@@ -113,11 +111,11 @@ func TestStatusCodes(t *testing.T) {
 	}
 
 	const (
-		codeRows = `{"key":"200","bandwidth":10,"hits":2,"pages":1,"visits":null,"entries":null,"exits":null},` +
-			`{"key":"404","bandwidth":20,"hits":3,"pages":0,"visits":null,"entries":null,"exits":null}`
+		codeRows = `{"key":"200","bandwidth":10,"hits":2,"pages":1},` +
+			`{"key":"404","bandwidth":20,"hits":3,"pages":0}`
 		head = `{"sort":"key","dir":"asc","limit":%d,"offset":0,"row_count":%[1]d,"rows":[%s],` +
-			`"total":{"bandwidth":%d,"hits":%d,"pages":%d,"visits":null,"entries":null,"exits":null}}`
-		noKey = `{"key":"","bandwidth":%d,"hits":%d,"pages":%d,"visits":null,"entries":null,"exits":null}`
+			`"total":{"bandwidth":%d,"hits":%d,"pages":%d}}`
+		noKey = `{"key":"","bandwidth":%d,"hits":%d,"pages":%d}`
 	)
 
 	for _, tc := range []struct {
@@ -193,16 +191,14 @@ func TestFirstPage(t *testing.T) {
 
 	const (
 		head = `{"sort":"pages","dir":"desc","limit":%d,"offset":0,"row_count":4,"rows":[%s],` +
-			`"total":{"bandwidth":1111,"hits":16,"pages":6,"visits":null,"entries":null,"exits":null}}`
-		noPages   = `{"key":"a","bandwidth":1,"hits":9,"pages":0,"visits":null,"entries":null,"exits":null}`
-		tiedFirst = `{"key":"b","bandwidth":100,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}`
-		tiedLast  = `{"key":"c","bandwidth":10,"hits":2,"pages":2,"visits":null,"entries":null,"exits":null}`
-		mostHits  = `{"key":"d","bandwidth":1000,"hits":3,"pages":2,"visits":null,"entries":null,"exits":null}`
+			`"total":{"bandwidth":1111,"hits":16,"pages":6<visits>}}`
+		noPages   = `{"key":"a","bandwidth":1,"hits":9,"pages":0<visits>}`
+		tiedFirst = `{"key":"b","bandwidth":100,"hits":2,"pages":2<visits>}`
+		tiedLast  = `{"key":"c","bandwidth":10,"hits":2,"pages":2<visits>}`
+		mostHits  = `{"key":"d","bandwidth":1000,"hits":3,"pages":2<visits>}`
 	)
 
-	for name, visited := range map[string]string{
-		"referrers": `"entries":null,"exits":null`, "urls": `"entries":0,"exits":0`,
-	} {
+	for name, visits := range map[string]string{"referrers": "", "urls": `,"entries":0,"exits":0`} {
 		store := &fixedStore{values: map[kvstore.Dimension][]valueCounts{
 			kvstore.Referrers: values, kvstore.URLs: values,
 		}}
@@ -217,7 +213,7 @@ func TestFirstPage(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			want := strings.ReplaceAll(fmt.Sprintf(head, limit, rows), `"entries":null,"exits":null`, visited)
+			want := strings.ReplaceAll(fmt.Sprintf(head, limit, rows), "<visits>", visits)
 			if got, err := json.Marshal(list); err != nil || string(got) != want {
 				t.Errorf("the first %d %s are %s, %v, want %s", limit, name, got, err, want)
 			}
@@ -297,7 +293,7 @@ func TestPagedList(t *testing.T) {
 }
 
 // Where visits apply, the URLs come with those that began and that ended at each, zero for none. Elsewhere both are
-// null, the store is not asked for them and every row ties by them.
+// nil, the store is not asked for them and every row ties by them.
 func TestPagedListVisits(t *testing.T) {
 	values := map[kvstore.Dimension][]valueCounts{
 		kvstore.URLs:    {{"/a", kvstore.Counts{Hits: 1}}, {"/b", kvstore.Counts{Hits: 2}}},
@@ -405,7 +401,7 @@ func TestBreakdown(t *testing.T) {
 		t.Errorf("a URL of two hosts gives the sums %+v, want %+v", counted, sums)
 	}
 
-	const want = `[{"key":"/a","bandwidth":0,"hits":2,"pages":0,"visits":null,"entries":4,"exits":6}]`
+	const want = `[{"key":"/a","bandwidth":0,"hits":2,"pages":0,"entries":4,"exits":6}]`
 
 	if got, err := json.Marshal(rows); err != nil || string(got) != want {
 		t.Errorf("a URL of two hosts gives the rows %s, %v, want %s", got, err, want)
@@ -490,11 +486,11 @@ func TestPagedListOwnPages(t *testing.T) {
 	}{
 		{
 			"referrers", "https://example.org/ 3", 1,
-			`{"bandwidth":30,"hits":3,"pages":1,"visits":null,"entries":null,"exits":null}`,
+			`{"bandwidth":30,"hits":3,"pages":1}`,
 		},
 		{
 			"urls", "http://www.example.com/ 5, https://example.com/a 4, https://example.org/ 3", 3,
-			`{"bandwidth":120,"hits":12,"pages":10,"visits":null,"entries":0,"exits":0}`,
+			`{"bandwidth":120,"hits":12,"pages":10,"entries":0,"exits":0}`,
 		},
 	} {
 		hosts, order, page := []string{site + ":8443"}, Order{Bandwidth, Descending}, Page{Limit: 9}
@@ -643,7 +639,7 @@ func TestListViewJSON(t *testing.T) {
 
 	want := `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
 		`"list":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
-		`"total":{"bandwidth":0,"hits":0,"pages":null,"visits":null,"entries":null,"exits":null}},"period":"2000-01"}`
+		`"total":{"bandwidth":0,"hits":0}},"period":"2000-01"}`
 
 	if got, err := json.Marshal(view); err != nil || string(got) != want {
 		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)

@@ -30,8 +30,7 @@ import (
 
 // Direct traffic has no negative bandwidth when capped counters leave the referrers more bytes than the totals.
 func TestOriginCapped(t *testing.T) {
-	const want = `{"direct":{"bandwidth":0,"hits":1,"pages":null,"visits":null},` +
-		`"own_pages":{"bandwidth":20,"hits":1,"pages":null,"visits":null}}`
+	const want = `{"direct":{"bandwidth":0,"hits":1},"own_pages":{"bandwidth":20,"hits":1}}`
 
 	origin := Filter{Kind: kvstore.FileKind}.origin(kvstore.Counts{HitBandwidth: 49, Hits: 4}, readCounts{
 		listed: []kvstore.Counts{{HitBandwidth: 30, Hits: 2}}, ownPages: kvstore.Counts{HitBandwidth: 20, Hits: 1},

@@ -47,23 +47,24 @@ type Store interface {
 // origin of the traffic of a year or a month, and the lists of either: the kinds of client and the status codes, whole,
 // and the first rows of the URLs and the external referrers. A view of every host has no host. What a view does not
 // have is nil, as is LeftOut under the filter that counts every request; in Ratios and Averages, only the values can be
-// nil. A month, a day or an hour still to come is nil unless it counts something.
+// nil. A month, a day or an hour still to come is nil unless it counts something. The JSON leaves out what is nil, and
+// Ratios and Averages with no value, but a nil month, day or hour is null, to hold its place.
 type View struct {
-	Averages  Averages          `json:"averages"`
-	Clients   *List             `json:"clients"`
-	Days      []*TimeCounters   `json:"days"`
+	Averages  Averages          `json:"averages,omitzero"`
+	Clients   *List             `json:"clients,omitempty"`
+	Days      []*TimeCounters   `json:"days,omitempty"`
 	Filter    Filter            `json:"filter"`
-	Host      *string           `json:"host"`
+	Host      *string           `json:"host,omitempty"`
 	Hours     [24]*TimeCounters `json:"hours"`
-	LeftOut   *Counters         `json:"left_out"`
-	Months    []*TimeCounters   `json:"months"`
-	Origin    *Origin           `json:"origin"`
+	LeftOut   *Counters         `json:"left_out,omitempty"`
+	Months    []*TimeCounters   `json:"months,omitempty"`
+	Origin    *Origin           `json:"origin,omitempty"`
 	Period    Period            `json:"period"`
-	Ratios    Ratios            `json:"ratios"`
-	Referrers *List             `json:"referrers"`
-	Status    *List             `json:"status"`
+	Ratios    Ratios            `json:"ratios,omitzero"`
+	Referrers *List             `json:"referrers,omitempty"`
+	Status    *List             `json:"status,omitempty"`
 	Totals    TimeCounters      `json:"totals"`
-	URLs      *List             `json:"urls"`
+	URLs      *List             `json:"urls,omitempty"`
 }
 
 // HostView returns the view of host over period under filter, as read at moment, with the first referrers and URLs, at

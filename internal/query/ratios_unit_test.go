@@ -29,8 +29,8 @@ import (
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
-// Hits, kilobytes and pages are divided by the visits, and visits by the unique visitors. A ratio is null when either
-// of its counters does not apply, when it would divide by 0 or under any status but correct.
+// Hits, kilobytes and pages are divided by the visits, and visits by the unique visitors. A ratio is nil when either of
+// its counters does not apply, when it would divide by 0 or under any status but correct.
 func TestRatios(t *testing.T) {
 	counters := func(bandwidth, hits int64, pages, visits, unique *int64) TimeCounters {
 		return TimeCounters{
@@ -52,39 +52,17 @@ func TestRatios(t *testing.T) {
 		},
 		{
 			kvstore.Correct, counters(5120, 9, number(7), number(4), nil),
-			`{"hits_per_visit":2.25,"kilobytes_per_visit":1.25,"pages_per_visit":1.75,` +
-				`"visits_per_unique_visitor":null}`,
+			`{"hits_per_visit":2.25,"kilobytes_per_visit":1.25,"pages_per_visit":1.75}`,
 		},
-		{
-			kvstore.Correct, counters(5120, 9, number(7), nil, number(3)),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":null}`,
-		},
-		{
-			kvstore.Correct, counters(5120, 9, nil, nil, nil),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":null}`,
-		},
+		{kvstore.Correct, counters(5120, 9, number(7), nil, number(3)), "{}"},
+		{kvstore.Correct, counters(5120, 9, nil, nil, nil), "{}"},
 		{
 			kvstore.Correct, counters(5120, 9, number(7), number(0), number(3)),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":0}`,
+			`{"visits_per_unique_visitor":0}`,
 		},
-		{
-			kvstore.Correct, counters(0, 0, number(0), number(0), number(0)),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":null}`,
-		},
-		{
-			kvstore.Errors, counters(5120, 9, number(7), number(4), number(3)),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":null}`,
-		},
-		{
-			kvstore.AllStatuses, counters(5120, 9, number(7), number(4), number(3)),
-			`{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
-				`"visits_per_unique_visitor":null}`,
-		},
+		{kvstore.Correct, counters(0, 0, number(0), number(0), number(0)), "{}"},
+		{kvstore.Errors, counters(5120, 9, number(7), number(4), number(3)), "{}"},
+		{kvstore.AllStatuses, counters(5120, 9, number(7), number(4), number(3)), "{}"},
 	} {
 		totals, err := json.Marshal(tc.counters)
 		if err != nil {
