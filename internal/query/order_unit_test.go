@@ -24,105 +24,118 @@ package query
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The names of the columns that order each paged list.
-var columnNames = map[string][]string{
-	"hosts":     {"bandwidth", "hits", "key", "pages", "visits"},
-	"referrers": {"bandwidth", "hits", "key", "pages"},
-	"urls":      {"bandwidth", "entries", "exits", "hits", "key", "pages"},
+// Each parser of an order, with the names of the columns that order each of its paged lists.
+var orderParsers = map[string]struct {
+	parse   func(list, sort, dir string) (Order, error)
+	columns map[string][]string
+}{
+	"ParseHostOrder": {ParseHostOrder, map[string][]string{
+		"referrers": {"bandwidth", "hits", "key", "pages"},
+		"urls":      {"bandwidth", "entries", "exits", "hits", "key", "pages"},
+	}},
+	"ParseOverviewOrder": {ParseOverviewOrder, map[string][]string{
+		"hosts":     {"bandwidth", "hits", "key", "pages", "unique_visitors", "visits"},
+		"referrers": {"bandwidth", "hits", "key", "pages"},
+		"urls":      {"bandwidth", "entries", "exits", "hits", "host", "key", "pages"},
+	}},
 }
 
-// ParseOrder reads each column of a list in each direction. For no name it takes the list's default column, pages, and
-// as the direction asc for the key and desc for a counter.
+// Each parser reads each column of its lists in each direction. For no name it takes the list's default column, pages,
+// and as the direction asc for the key and the host and desc for a counter.
 func TestParseOrder(t *testing.T) {
-	for list, columns := range columnNames {
-		for dir, direction := range map[string]Direction{"": "desc", "asc": "asc", "desc": "desc"} {
-			want := Order{"pages", direction}
+	for name, parser := range orderParsers {
+		for list, columns := range parser.columns {
+			for dir, direction := range map[string]Direction{"": "desc", "asc": "asc", "desc": "desc"} {
+				want := Order{"pages", direction}
 
-			if got, err := ParseOrder(list, "", dir); err != nil || got != want {
-				t.Errorf("ParseOrder(%q, \"\", %q) = %v, %v, want %v", list, dir, got, err, want)
-			}
-		}
-
-		for _, sort := range columns {
-			suited := Direction("desc")
-			if sort == "key" {
-				suited = "asc"
+				if got, err := parser.parse(list, "", dir); err != nil || got != want {
+					t.Errorf("%s(%q, \"\", %q) = %v, %v, want %v", name, list, dir, got, err, want)
+				}
 			}
 
-			for dir, direction := range map[string]Direction{"": suited, "asc": "asc", "desc": "desc"} {
-				want := Order{Column(sort), direction}
+			for _, sort := range columns {
+				suited := Direction("desc")
+				if sort == "host" || sort == "key" {
+					suited = "asc"
+				}
 
-				if got, err := ParseOrder(list, sort, dir); err != nil || got != want {
-					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want %v", list, sort, dir, got, err, want)
+				for dir, direction := range map[string]Direction{"": suited, "asc": "asc", "desc": "desc"} {
+					want := Order{Column(sort), direction}
+
+					if got, err := parser.parse(list, sort, dir); err != nil || got != want {
+						t.Errorf("%s(%q, %q, %q) = %v, %v, want %v", name, list, sort, dir, got, err, want)
+					}
 				}
 			}
 		}
 	}
 }
 
-// ParseOrder refuses a column that is not the list's, any other list's included, and a direction other than asc or
+// Each parser refuses a column that is not the list's, any other list's included, and a direction other than asc or
 // desc, with or without the other parameter, and says what the parameter can be; with both refused, it names the
 // column.
 func TestParseOrderRefuses(t *testing.T) {
-	for list, columns := range map[string]string{
-		"hosts":     "[bandwidth hits key pages visits]",
-		"referrers": "[bandwidth hits key pages]",
-		"urls":      "[bandwidth entries exits hits key pages]",
-	} {
-		for _, sort := range []string{
-			"x", "Hits", " ", "bandwidth ", "entries", "exits", "host", "visits", strings.Repeat("hits", 9),
-		} {
-			if slices.Contains(columnNames[list], sort) {
-				continue
-			}
-
-			want := "query: bad parameter: sort " + echoed(sort) + ", want one of " + columns
-
-			for _, dir := range []string{"", "asc"} {
-				got, err := ParseOrder(list, sort, dir)
+	for name, parser := range orderParsers {
+		for list, columns := range parser.columns {
+			refuses := func(sort, dir, want string) {
+				got, err := parser.parse(list, sort, dir)
 				if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
-					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, sort, dir, got, err,
-						want)
+					t.Errorf("%s(%q, %q, %q) = %v, %v, want the zero order, %s", name, list, sort, dir, got, err, want)
 				}
 			}
-		}
 
-		for _, dir := range []string{"x", "ASC", "descending", " ", "asc ", strings.Repeat("desc", 9)} {
-			want := "query: bad parameter: dir " + echoed(dir) + ", want asc or desc"
-
-			for _, sort := range []string{"", "key"} {
-				got, err := ParseOrder(list, sort, dir)
-				if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
-					t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, sort, dir, got, err,
-						want)
-				}
+			badSort := func(sort string) string {
+				return fmt.Sprintf("query: bad parameter: sort %s, want one of %v", echoed(sort), columns)
 			}
-		}
 
-		want := "query: bad parameter: sort \"x\", want one of " + columns
+			for _, sort := range []string{
+				"x", "Hits", " ", "bandwidth ", "entries", "exits", "host", "unique_visitors", "visits",
+				strings.Repeat("hits", 9),
+			} {
+				if slices.Contains(columns, sort) {
+					continue
+				}
 
-		got, err := ParseOrder(list, "x", "y")
-		if !errors.Is(err, ErrBadParameter) || err.Error() != want || got != (Order{}) {
-			t.Errorf("ParseOrder(%q, \"x\", \"y\") = %v, %v, want the zero order, %s", list, got, err, want)
+				refuses(sort, "", badSort(sort))
+				refuses(sort, "asc", badSort(sort))
+			}
+
+			for _, dir := range []string{"x", "ASC", "descending", " ", "asc ", strings.Repeat("desc", 9)} {
+				want := "query: bad parameter: dir " + echoed(dir) + ", want asc or desc"
+
+				refuses("", dir, want)
+				refuses("key", dir, want)
+			}
+
+			refuses("x", "y", badSort("x"))
 		}
 	}
 }
 
-// ParseOrder tells a list that is none of the paged ones from a bad parameter, whatever the other parameters are.
+// Each parser tells a list that is none of its paged ones from a bad parameter, whatever the other parameters are.
 func TestParseOrderUnknownList(t *testing.T) {
-	for _, list := range []string{"", "x", "URLs", "urls ", "clients", "status", strings.Repeat("urls", 9)} {
-		want := "query: unknown list: " + echoed(list)
+	for name, parser := range orderParsers {
+		for _, list := range []string{
+			"", "x", "URLs", "urls ", "clients", "hosts", "status", strings.Repeat("urls", 9),
+		} {
+			if parser.columns[list] != nil {
+				continue
+			}
 
-		for _, named := range [][2]string{{"", ""}, {"x", "y"}, {"hits", "asc"}} {
-			got, err := ParseOrder(list, named[0], named[1])
-			if !errors.Is(err, ErrUnknownList) || err.Error() != want || got != (Order{}) {
-				t.Errorf("ParseOrder(%q, %q, %q) = %v, %v, want the zero order, %s", list, named[0], named[1], got, err,
-					want)
+			want := "query: unknown list: " + echoed(list)
+
+			for _, named := range [][2]string{{"", ""}, {"x", "y"}, {"hits", "asc"}} {
+				got, err := parser.parse(list, named[0], named[1])
+				if !errors.Is(err, ErrUnknownList) || err.Error() != want || got != (Order{}) {
+					t.Errorf("%s(%q, %q, %q) = %v, %v, want the zero order, %s", name, list, named[0], named[1], got,
+						err, want)
+				}
 			}
 		}
 	}
@@ -157,6 +170,10 @@ func TestCompareRows(t *testing.T) {
 		return Row{Host: &host, Key: key}
 	}
 
+	hostRow := func(key string, unique, visits int64) Row {
+		return Row{Key: key, UniqueVisitors: &unique, Visits: &visits}
+	}
+
 	byHits, byKey, byPages := Order{Hits, Descending}, Order{Key, Ascending}, Order{Pages, Descending}
 	byHost := Order{Host, Ascending}
 
@@ -186,6 +203,9 @@ func TestCompareRows(t *testing.T) {
 		{visited("a", 1, 2), visited("b", 2, 1), []Order{{Entries, Descending}, byKey}, 1},
 		{visited("a", 2, 1), visited("b", 1, 2), []Order{{Exits, Descending}, byKey}, 1},
 		{visited("a", 1, 1), row("b", 1), []Order{{Entries, Descending}, {Exits, Descending}, byKey}, -1},
+		{hostRow("a", 1, 2), hostRow("b", 2, 1), []Order{{UniqueVisitors, Descending}, byKey}, 1},
+		{hostRow("a", 2, 1), hostRow("b", 1, 2), []Order{{Visits, Descending}, byKey}, 1},
+		{hostRow("a", 1, 1), row("b", 1), []Order{{UniqueVisitors, Ascending}, {Visits, Ascending}, byKey}, -1},
 	} {
 		got, back := compareRows(tc.left, tc.right, tc.orders), compareRows(tc.right, tc.left, tc.orders)
 		if got != tc.want || back != -tc.want {

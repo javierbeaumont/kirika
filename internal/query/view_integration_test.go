@@ -325,6 +325,73 @@ func TestVisitsOfURLs(t *testing.T) {
 	}
 }
 
+// The hosts of a store come by their unique visitors, which count a client of two months once in the year, and over a
+// day, which has none, by the default order. The URLs come by host.
+func TestOverviewListOfStore(t *testing.T) {
+	start := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	var events []logparse.Event
+	for _, line := range []struct {
+		host, client string
+		month        int
+	}{
+		{"a.example", "192.0.2.1", 0},
+		{"a.example", "192.0.2.2", 0},
+		{"b.example", "192.0.2.1", 0},
+		{"b.example", "192.0.2.1", 0},
+		{"b.example", "192.0.2.1", 1},
+	} {
+		events = append(events, logparse.Event{
+			ClientIP: line.client, Host: line.host, Path: "/", Status: 200, Time: start.AddDate(0, line.month, 0),
+		})
+	}
+
+	err := storeOf(t, events...).View(func(snapshot *kvstore.Snapshot) error {
+		for _, tc := range []struct {
+			name   string
+			period Period
+			order  Order
+			want   string
+		}{
+			{
+				"hosts",
+				Period{Year: 2000},
+				Order{UniqueVisitors, Descending},
+				`[{"key":"a.example","bandwidth":0,"hits":2,"pages":2,"visits":2,"unique_visitors":2},` +
+					`{"key":"b.example","bandwidth":0,"hits":3,"pages":3,"visits":2,"unique_visitors":1}]`,
+			},
+			{
+				"hosts",
+				Period{Day: 1, Month: 1, Year: 2000},
+				Order{UniqueVisitors, Ascending},
+				`[{"key":"a.example","bandwidth":0,"hits":2,"pages":2,"visits":2},` +
+					`{"key":"b.example","bandwidth":0,"hits":2,"pages":2,"visits":1}]`,
+			},
+			{
+				"urls",
+				Period{Year: 2000},
+				Order{Host, Descending},
+				`[{"host":"b.example","key":"/","bandwidth":0,"hits":3,"pages":3,"entries":2,"exits":1},` +
+					`{"host":"a.example","key":"/","bandwidth":0,"hits":2,"pages":2,"entries":2,"exits":0}]`,
+			},
+		} {
+			view, err := OverviewList(snapshot, tc.name, tc.period, Filter{}, tc.order, Page{Limit: 9})
+			if err != nil {
+				return err
+			}
+
+			if got, err := json.Marshal(view.List.Rows); err != nil || string(got) != tc.want {
+				t.Errorf("the %s over %s are %s, %v, want %s", tc.name, tc.period, got, err, tc.want)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The pages of a list of a store, near its start and far from it, follow one another to its end. A far one by entries
 // has the entries of its rows.
 func TestHostListOfStore(t *testing.T) {

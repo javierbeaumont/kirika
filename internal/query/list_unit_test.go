@@ -179,11 +179,11 @@ func TestStatusCodesOfFiles(t *testing.T) {
 	}
 }
 
-// The first hosts have the most pages, ties by hits and then by name. A host that counts nothing is no row, and one
-// with only bytes is. The total is that of every host. The unique visitors are read only for the rows, and only where
-// they apply. Every read is of the period and the filter.
-func TestFirstHosts(t *testing.T) {
-	hosts := []string{"a", "b", "c", "d", "e", "f"}
+// The hosts come in the order asked, ties by pages, hits and name. A host that counts nothing is no row, and one with
+// only bytes is. The total is that of every host. The unique visitors are read only where they apply, once for each row
+// of the page, or of the whole list to order by them. Every read is of the period and the filter.
+func TestPagedHosts(t *testing.T) {
+	byPages, hosts := Order{Pages, Descending}, []string{"a", "f", "b", "c", "d", "e"}
 	store := &fixedStore{
 		hostTotals: map[string]kvstore.Counts{
 			"a": {HitBandwidth: 1, Hits: 5, Pages: 1, Visits: 1},
@@ -198,26 +198,54 @@ func TestFirstHosts(t *testing.T) {
 
 	for _, tc := range []struct {
 		filter      Filter
-		limit       int
+		order       Order
+		page        Page
 		rows, total string
 		unique      string // the hosts whose unique visitors are read
 	}{
 		{
 			Filter{},
-			3,
+			byPages,
+			Page{Limit: 3},
 			`{"key":"e","bandwidth":8,"hits":4,"pages":2,"visits":0,"unique_visitors":5},` +
 				`{"key":"c","bandwidth":2,"hits":3,"pages":2,"visits":1,"unique_visitors":3},` +
 				`{"key":"d","bandwidth":4,"hits":3,"pages":2,"visits":2,"unique_visitors":4}`,
 			`{"bandwidth":31,"hits":15,"pages":7,"visits":4}`, "ecd",
 		},
 		{
+			Filter{},
+			Order{Visits, Descending},
+			Page{Limit: 2, Offset: 1},
+			`{"key":"c","bandwidth":2,"hits":3,"pages":2,"visits":1,"unique_visitors":3},` +
+				`{"key":"a","bandwidth":1,"hits":5,"pages":1,"visits":1,"unique_visitors":1}`,
+			`{"bandwidth":31,"hits":15,"pages":7,"visits":4}`, "ca",
+		},
+		{
+			Filter{},
+			Order{UniqueVisitors, Ascending},
+			Page{Limit: 2, Offset: 1},
+			`{"key":"c","bandwidth":2,"hits":3,"pages":2,"visits":1,"unique_visitors":3},` +
+				`{"key":"d","bandwidth":4,"hits":3,"pages":2,"visits":2,"unique_visitors":4}`,
+			`{"bandwidth":31,"hits":15,"pages":7,"visits":4}`, "afcde",
+		},
+		{
+			Filter{Kind: kvstore.FileKind},
+			Order{UniqueVisitors, Descending},
+			Page{Limit: 1},
+			`{"key":"a","bandwidth":1,"hits":5}`,
+			`{"bandwidth":31,"hits":15}`, "",
+		},
+		{
 			Filter{Status: kvstore.Errors},
-			1, `{"key":"e","bandwidth":8,"hits":4,"pages":2,"unique_visitors":5}`,
+			byPages,
+			Page{Limit: 1},
+			`{"key":"e","bandwidth":8,"hits":4,"pages":2,"unique_visitors":5}`,
 			`{"bandwidth":31,"hits":15,"pages":7}`, "e",
 		},
 		{
 			Filter{Kind: kvstore.FileKind},
-			9,
+			byPages,
+			Page{Limit: 9},
 			`{"key":"a","bandwidth":1,"hits":5},{"key":"e","bandwidth":8,"hits":4},` +
 				`{"key":"c","bandwidth":2,"hits":3},{"key":"d","bandwidth":4,"hits":3},` +
 				`{"key":"f","bandwidth":16,"hits":0}`,
@@ -226,15 +254,15 @@ func TestFirstHosts(t *testing.T) {
 	} {
 		store.asked = nil
 
-		list, counted, err := firstHosts(store, hosts, monthOf(base), tc.filter, tc.limit)
+		list, counted, err := pagedHosts(store, hosts, monthOf(base), tc.filter, tc.order, tc.page)
 		if want := (kvstore.Counts{HitBandwidth: 31, Hits: 15, Pages: 7, Visits: 4}); err != nil || counted != want {
-			t.Fatalf("the first hosts under %+v count %+v, %v, want %+v", tc.filter, counted, err, want)
+			t.Fatalf("the hosts under %+v count %+v, %v, want %+v", tc.filter, counted, err, want)
 		}
 
-		want := fmt.Sprintf(`{"sort":"pages","dir":"desc","limit":%d,"offset":0,"row_count":5,"rows":[%s],"total":%s}`,
-			tc.limit, tc.rows, tc.total)
+		want := fmt.Sprintf(`{"sort":%q,"dir":%q,"limit":%d,"offset":%d,"row_count":5,"rows":[%s],"total":%s}`,
+			tc.order.Column, tc.order.Direction, tc.page.Limit, tc.page.Offset, tc.rows, tc.total)
 		if got, err := json.Marshal(list); err != nil || string(got) != want {
-			t.Errorf("the first hosts under %+v are %s, %v, want %s", tc.filter, got, err, want)
+			t.Errorf("the hosts under %+v are %s, %v, want %s", tc.filter, got, err, want)
 		}
 
 		unique := ""
@@ -245,12 +273,13 @@ func TestFirstHosts(t *testing.T) {
 			}
 
 			if read.period != "2000-01" || read.filter != kvstore.Filter(tc.filter) {
-				t.Errorf("the first hosts under %+v asked the store %+v", tc.filter, read)
+				t.Errorf("the hosts under %+v asked the store %+v", tc.filter, read)
 			}
 		}
 
 		if unique != tc.unique {
-			t.Errorf("the first hosts under %+v read the unique visitors of %q, want %q", tc.filter, unique, tc.unique)
+			t.Errorf("the hosts by %s under %+v read the unique visitors of %q, want %q", tc.order.Column, tc.filter,
+				unique, tc.unique)
 		}
 	}
 }
@@ -648,7 +677,7 @@ func TestHostList(t *testing.T) {
 			}
 
 			if rows := keysAndHits(got.List); rows != "b 2" || got.List.Order != order || got.List.Page != page ||
-				got.Filter != filter || got.Host != site || got.Period != period {
+				got.Filter != filter || *got.Host != site || got.Period != period {
 				t.Errorf("HostList of the %s over %s = %+v with the rows %s, want b 2 and what was asked", name, text,
 					got, rows)
 			}
@@ -709,16 +738,146 @@ func TestHostListFails(t *testing.T) {
 	}
 }
 
-// A list's view in JSON holds each of its parts by name.
-func TestListViewJSON(t *testing.T) {
-	view := ListView{Host: site, List: &List{RowCount: 2}, Period: monthOf(base)}
+// The first page of each list of the overview in its default order is the one Overview has, over the same hosts.
+func TestOverviewList(t *testing.T) {
+	filter, gone := Filter{Audience: kvstore.Bots, Status: kvstore.Errors}, dayOf(base.AddDate(-1, 0, 0)).String()
 
-	want := `{"filter":{"audience":"humans","kind":"all","status":"correct"},"host":"example.com",` +
+	store := &fixedStore{
+		hosts: []string{site, "example.org"},
+		hostTotals: map[string]kvstore.Counts{
+			site: {Hits: 9, Pages: 2}, "example.org": {Hits: 9, Pages: 3}, "gone.example": {Hits: 9, Pages: 9},
+		},
+		others: []kvstore.Host{{Name: "gone.example", First: gone, Last: gone}},
+		values: map[kvstore.Dimension][]valueCounts{
+			kvstore.Referrers: {
+				{"http://a/", kvstore.Counts{Hits: 1}}, {"http://example.com/", kvstore.Counts{Hits: 2}},
+			},
+			kvstore.URLs: {{"/a", kvstore.Counts{Hits: 3}}, {"/b", kvstore.Counts{Hits: 4}}},
+		},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		period Period
+		listOf func(view View) *List
+		keys   string
+	}{
+		{"hosts", yearOf(base), func(view View) *List { return view.Hosts }, "example.org 9, example.com 9"},
+		{"hosts", dayOf(base), func(view View) *List { return view.Hosts }, "example.org 9, example.com 9"},
+		{
+			"referrers", monthOf(base), func(view View) *List { return view.Referrers },
+			"http://a/ 2, http://example.com/ 2",
+		},
+		{"urls", yearOf(base), func(view View) *List { return view.URLs }, "/b 4, /b 4, /a 3"},
+	} {
+		view, err := Overview(store, tc.period, filter, 3, lastHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := OverviewList(store, tc.name, tc.period, filter, Order{Pages, Descending}, Page{Limit: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := ListView{Filter: filter, List: tc.listOf(view), Period: tc.period}
+		if keys := keysAndHits(got.List); keys != tc.keys || !reflect.DeepEqual(got, want) {
+			t.Errorf("the %s over %s are %+v with the rows %s, want %+v with %s", tc.name, tc.period, got, keys, want,
+				tc.keys)
+		}
+	}
+}
+
+// OverviewList gives the page asked in the order asked, and names both.
+func TestOverviewListOrder(t *testing.T) {
+	values := []valueCounts{{"/a", kvstore.Counts{Hits: 1}}, {"/b", kvstore.Counts{Hits: 2}}}
+	store := &fixedStore{
+		hosts:      []string{"a", "b"},
+		hostTotals: map[string]kvstore.Counts{"a": {Hits: 1}, "b": {Hits: 2}},
+		values:     map[kvstore.Dimension][]valueCounts{kvstore.Referrers: values, kvstore.URLs: values},
+	}
+	page := Page{Limit: 1, Offset: 1}
+
+	for _, tc := range []struct {
+		name  string
+		order Order
+		want  string
+	}{
+		{"hosts", Order{Key, Descending}, "a 1"},
+		{"referrers", Order{Key, Descending}, "/a 2"},
+		{"urls", Order{Host, Descending}, "/a 1"},
+	} {
+		got, err := OverviewList(store, tc.name, monthOf(base), Filter{}, tc.order, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if rows := keysAndHits(got.List); rows != tc.want || got.List.Order != tc.order || got.List.Page != page {
+			t.Errorf("the %s by %v are %+v with the rows %s, want %s", tc.name, tc.order, got.List, rows, tc.want)
+		}
+
+		if host := got.List.Rows[0].Host; tc.name == "urls" && *host != "b" {
+			t.Errorf("the second URL by host, descending, is of %s, want b", *host)
+		}
+	}
+}
+
+// OverviewList refuses a list that is none of the overview's paged ones, and then a day of any but the hosts, before it
+// reads the store.
+func TestOverviewListRefuses(t *testing.T) {
+	const badDay = `query: bad parameter: period "2000-01-01", want a year or a month`
+
+	for _, tc := range []struct {
+		name   string
+		period Period
+		kind   error
+		want   string
+	}{
+		{"", monthOf(base), ErrUnknownList, `query: unknown list: ""`},
+		{"Hosts", yearOf(base), ErrUnknownList, `query: unknown list: "Hosts"`},
+		{"status", dayOf(base), ErrUnknownList, `query: unknown list: "status"`},
+		{"referrers", dayOf(base), ErrBadParameter, badDay},
+		{"urls", dayOf(base), ErrBadParameter, badDay},
+	} {
+		store := &fixedStore{hosts: []string{site}}
+
+		got, err := OverviewList(store, tc.name, tc.period, Filter{}, Order{Pages, Descending}, Page{Limit: 1})
+		if !errors.Is(err, tc.kind) || err.Error() != tc.want || got != (ListView{}) || store.asked != nil {
+			t.Errorf("OverviewList of %q over %s = %+v, %v after %d reads, want %s after none", tc.name, tc.period, got,
+				err, len(store.asked), tc.want)
+		}
+	}
+}
+
+// OverviewList returns the failure of any of its reads of the store as it is, and no list.
+func TestOverviewListFails(t *testing.T) {
+	for name, reads := range map[string]int{"hosts": 3, "referrers": 2, "urls": 2} {
+		for failing := 1; failing <= reads; failing++ {
+			store := &fixedStore{
+				failing: failing, hosts: []string{site}, totals: map[string]kvstore.Counts{"2000": {Hits: 1}},
+			}
+
+			got, err := OverviewList(store, name, yearOf(base), Filter{}, Order{Pages, Descending}, Page{Limit: 1})
+			if err != errStore || got != (ListView{}) {
+				t.Errorf("the %s of the overview when read %d fails = %+v, %v, want only %v", name, failing, got, err,
+					errStore)
+			}
+		}
+	}
+}
+
+// A list's view in JSON holds each of its parts by name, and leaves out the host in a list of the overview.
+func TestListViewJSON(t *testing.T) {
+	const want = `{"filter":{"audience":"humans","kind":"all","status":"correct"},%s` +
 		`"list":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +
 		`"total":{"bandwidth":0,"hits":0}},"period":"2000-01"}`
 
-	if got, err := json.Marshal(view); err != nil || string(got) != want {
-		t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, want)
+	for host, name := range map[string]*string{"": nil, `"host":"example.com",`: new(site)} {
+		view := ListView{Host: name, List: &List{RowCount: 2}, Period: monthOf(base)}
+
+		if got, err := json.Marshal(view); err != nil || string(got) != fmt.Sprintf(want, host) {
+			t.Errorf("JSON of %+v is %s, %v, want %s", view, got, err, fmt.Sprintf(want, host))
+		}
 	}
 }
 
@@ -734,15 +893,57 @@ func TestFirstPageFails(t *testing.T) {
 	}
 }
 
-// A failed read of the hosts' totals or unique visitors gives its error, no list and no counts.
-func TestFirstHostsFails(t *testing.T) {
-	for failing := 1; failing <= 2; failing++ {
-		store := &fixedStore{failing: failing, totals: map[string]kvstore.Counts{"2000-01": {Hits: 1}}}
+// A page of the hosts far from the first takes several reads of the list, but has the total of one and reads the unique
+// visitors of each host once.
+func TestPagedHostsFar(t *testing.T) {
+	const count, offset = heldRows + 100, heldRows/2 + 1
 
-		got, counted, err := firstHosts(store, []string{site}, monthOf(base), Filter{}, 1)
-		if err != errStore || got != nil || counted != (kvstore.Counts{}) {
-			t.Errorf("the first hosts when read %d fails = %+v, %+v, %v, want only %v", failing, got, counted, err,
-				errStore)
+	hosts := make([]string, count)
+	store := &fixedStore{hostTotals: map[string]kvstore.Counts{}, hostUnique: map[string]uint64{}}
+
+	for place := range hosts {
+		host := fmt.Sprintf("%05d", place)
+		hosts[place] = host
+		store.hostTotals[host], store.hostUnique[host] = kvstore.Counts{Hits: 2}, uint64(place)
+	}
+
+	list, counted, err := pagedHosts(store, hosts, monthOf(base), Filter{}, Order{UniqueVisitors, Ascending},
+		Page{Limit: 2, Offset: offset})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rows, want := keysAndHits(list), fmt.Sprintf("%05d 2, %05d 2", offset, offset+1); rows != want ||
+		list.RowCount != count || list.Total.Hits != 2*count || counted.Hits != 2*count {
+		t.Errorf("the far hosts are %s, %d rows and %d and %d hits, want %s, %d rows and %d hits in both", rows,
+			list.RowCount, list.Total.Hits, counted.Hits, want, count, 2*count)
+	}
+
+	reads := 0
+
+	for _, read := range store.asked {
+		if read.method == "Unique" {
+			reads++
+		}
+	}
+
+	if reads != count {
+		t.Errorf("the far hosts take %d reads of unique visitors, want %d", reads, count)
+	}
+}
+
+// A failed read of the hosts' totals or unique visitors gives its error, no list and no counts.
+func TestPagedHostsFails(t *testing.T) {
+	for _, column := range []Column{Pages, UniqueVisitors} {
+		for failing := 1; failing <= 2; failing++ {
+			store := &fixedStore{failing: failing, totals: map[string]kvstore.Counts{"2000-01": {Hits: 1}}}
+
+			got, counted, err := pagedHosts(store, []string{site}, monthOf(base), Filter{}, Order{column, Descending},
+				Page{Limit: 1})
+			if err != errStore || got != nil || counted != (kvstore.Counts{}) {
+				t.Errorf("the hosts by %s when read %d fails = %+v, %+v, %v, want only %v", column, failing, got,
+					counted, err, errStore)
+			}
 		}
 	}
 }

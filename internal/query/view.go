@@ -30,7 +30,7 @@ import (
 // ErrUnknownHost is the error of a host the store has no data of.
 var ErrUnknownHost = errors.New("query: unknown host")
 
-// Store is what HostList, HostView and Overview read of a store, which must not change between their reads.
+// Store is what a view or a list is read from. It must not change between the reads of one.
 type Store interface {
 	Breakdown(
 		hosts []string, period string, filter kvstore.Filter, yield func(value, host string, counts []kvstore.Counts),
@@ -109,23 +109,12 @@ func Overview(store Store, period Period, filter Filter, rows int, moment Moment
 		return View{}, err
 	}
 
-	known, err := store.Hosts()
+	hosts, err := hostsOver(store, period)
 	if err != nil {
 		return View{}, err
 	}
 
-	var hosts []string
-
-	periodText := period.String()
-
-	for _, host := range known {
-		// Spares the reads of a host whose span of days misses period: whoever sends made-up hosts leaves many of them.
-		if host.First[:len(periodText)] <= periodText && periodText <= host.Last[:len(periodText)] {
-			hosts = append(hosts, host.Name)
-		}
-	}
-
-	first, counted, err := firstHosts(store, hosts, period, filter, rows)
+	first, counted, err := pagedHosts(store, hosts, period, filter, defaultOrders["hosts"][0], Page{Limit: rows})
 	if err != nil {
 		return View{}, err
 	}
@@ -245,6 +234,27 @@ func knownHost(store Store, host string) (string, error) {
 	}
 
 	return name, nil
+}
+
+// Returns the hosts of store whose span of days meets period. It spares the reads of the others: whoever sends made-up
+// hosts leaves many of them.
+func hostsOver(store Store, period Period) ([]string, error) {
+	known, err := store.Hosts()
+	if err != nil {
+		return nil, err
+	}
+
+	var hosts []string
+
+	periodText := period.String()
+
+	for _, host := range known {
+		if host.First[:len(periodText)] <= periodText && periodText <= host.Last[:len(periodText)] {
+			hosts = append(hosts, host.Name)
+		}
+	}
+
+	return hosts, nil
 }
 
 // Returns the counters of counts, those of hosts over period under filter, with the unique visitors where they apply.

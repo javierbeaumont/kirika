@@ -27,8 +27,8 @@ import (
 	"github.com/javierbeaumont/kirika/internal/kvstore"
 )
 
-// The dimensions of each paged list, in the order listCounters takes their counters: the one whose values are the rows,
-// then those that count only visits.
+// The dimensions of each paged list but the hosts, in the order listCounters takes their counters: the one whose values
+// are the rows, then those that count only visits.
 var listDimensions = map[string][]kvstore.Dimension{
 	"referrers": {kvstore.Referrers},
 	"urls":      {kvstore.URLs, kvstore.Entries, kvstore.Exits},
@@ -73,27 +73,23 @@ func (l List) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields(l))
 }
 
-// ListView is the host, the period and the filter of a list, and a page of it.
+// ListView is the host, the period and the filter of a list, and a page of it. A list of the overview has no host.
 type ListView struct {
-	Filter Filter `json:"filter"`
-	Host   string `json:"host"`
-	List   *List  `json:"list"`
-	Period Period `json:"period"`
+	Filter Filter  `json:"filter"`
+	Host   *string `json:"host,omitempty"`
+	List   *List   `json:"list"`
+	Period Period  `json:"period"`
 }
 
 // HostList returns page of the list called name, referrers or urls, of host over period under filter, ordered by order
 // and then by the list's default order. Any other list is ErrUnknownList, and a day, which has no lists, is
 // ErrBadParameter. The referrers leave out the host's own pages, which only a valid host has. The host is matched as in
-// HostView. Order and page are as ParseOrder and ParsePage return them.
+// HostView. Order and page are as ParseHostOrder and ParsePage return them.
 func HostList(
 	store Store, host, name string, period Period, filter Filter, order Order, page Page,
 ) (ListView, error) {
-	if _, ok := listDimensions[name]; !ok {
-		return ListView{}, fmt.Errorf("%w: %s", ErrUnknownList, echoed(name))
-	}
-
-	if period.Day != 0 {
-		return ListView{}, fmt.Errorf("%w: period %s, want a year or a month", ErrBadParameter, echoed(period.String()))
+	if err := checkBreakdown(name, period); err != nil {
+		return ListView{}, err
 	}
 
 	known, err := knownHost(store, host)
@@ -106,7 +102,54 @@ func HostList(
 		return ListView{}, err
 	}
 
-	return ListView{Filter: filter, Host: known, List: list, Period: period}, nil
+	return ListView{Filter: filter, Host: &known, List: list, Period: period}, nil
+}
+
+// OverviewList returns page of the list called name, hosts, referrers or urls, of every host together over period under
+// filter, ordered by order and then by the list's default order. Any other list is ErrUnknownList, and a day, for any
+// but the hosts, is ErrBadParameter. The rows are as in Overview. Order and page are as ParseOverviewOrder and
+// ParsePage return them.
+func OverviewList(store Store, name string, period Period, filter Filter, order Order, page Page) (ListView, error) {
+	if name != "hosts" {
+		if err := checkBreakdown(name, period); err != nil {
+			return ListView{}, err
+		}
+	}
+
+	hosts, err := hostsOver(store, period)
+	if err != nil {
+		return ListView{}, err
+	}
+
+	var list *List
+
+	switch name {
+	case "hosts":
+		list, _, err = pagedHosts(store, hosts, period, filter, order, page)
+	case "urls":
+		list, _, err = pagedList(store, hosts, period, filter, name, breakdownByHost, order, page)
+	default:
+		list, _, err = pagedList(store, hosts, period, filter, name, breakdown, order, page)
+	}
+
+	if err != nil {
+		return ListView{}, err
+	}
+
+	return ListView{Filter: filter, List: list, Period: period}, nil
+}
+
+// Returns ErrUnknownList unless name is referrers or urls, and ErrBadParameter for a day, which has neither.
+func checkBreakdown(name string, period Period) error {
+	if _, ok := listDimensions[name]; !ok {
+		return fmt.Errorf("%w: %s", ErrUnknownList, echoed(name))
+	}
+
+	if period.Day != 0 {
+		return fmt.Errorf("%w: period %s, want a year or a month", ErrBadParameter, echoed(period.String()))
+	}
+
+	return nil
 }
 
 // Returns the kinds of client of hosts over period under filter.
@@ -134,15 +177,17 @@ func statusCodes(store Store, hosts []string, period Period, filter Filter, tota
 	return wholeList("status", rows, filter.listCounters(totals)), nil
 }
 
-// Returns the first of hosts over period under filter, at most limit in the default order, and what all hosts count.
-// The unique visitors are read only for the rows returned.
-func firstHosts(
-	store Store, hosts []string, period Period, filter Filter, limit int,
+// Returns page of the list of hosts over period under filter, by order and then by the default order, and what all of
+// them count. The unique visitors, slow to read, are read only for the rows returned unless they order the list.
+func pagedHosts(
+	store Store, hosts []string, period Period, filter Filter, order Order, page Page,
 ) (list *List, counted kvstore.Counts, err error) {
+	unique := make([]*int64, len(hosts)) // of each host, kept from one read to the next
+
 	read := func(yield func(row Row)) error {
 		var sum kvstore.Counts
 
-		for _, host := range hosts {
+		for place, host := range hosts {
 			counts, err := store.Totals(host, period.String(), kvstore.Filter(filter))
 			if err != nil {
 				return err
@@ -150,9 +195,21 @@ func firstHosts(
 
 			sum.Add(counts)
 
-			if counts != (kvstore.Counts{}) {
-				yield(Row{Key: host, Counters: filter.counters(counts)})
+			if counts == (kvstore.Counts{}) {
+				continue
 			}
+
+			row := Row{Key: host, Counters: filter.counters(counts)}
+
+			if order.Column == UniqueVisitors && unique[place] == nil {
+				if unique[place], err = uniqueVisitors(store, period, filter, host); err != nil {
+					return err
+				}
+			}
+
+			row.UniqueVisitors = unique[place]
+
+			yield(row)
 		}
 
 		counted = sum
@@ -160,14 +217,16 @@ func firstHosts(
 		return nil
 	}
 
-	orders, page := defaultOrders["hosts"], Page{Limit: limit}
-
-	rows, count, err := pageRows(read, orders, page)
+	rows, count, err := pageRows(read, slices.Concat([]Order{order}, defaultOrders["hosts"]), page)
 	if err != nil {
 		return nil, kvstore.Counts{}, err
 	}
 
 	for place, row := range rows {
+		if row.UniqueVisitors != nil {
+			continue
+		}
+
 		if rows[place].UniqueVisitors, err = uniqueVisitors(store, period, filter, row.Key); err != nil {
 			return nil, kvstore.Counts{}, err
 		}
@@ -175,7 +234,7 @@ func firstHosts(
 
 	total := ListCounters{Counters: filter.counters(counted)}
 
-	return &List{Order: orders[0], Page: page, RowCount: count, Rows: rows, Total: total}, counted, nil
+	return &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: total}, counted, nil
 }
 
 // Returns the first page of the list called name of hosts over period under filter, at most limit rows in its default
