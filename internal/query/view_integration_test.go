@@ -116,9 +116,9 @@ func TestViewOfStore(t *testing.T) {
 	}
 }
 
-// The lists of a view of a store hold the hits of each key under each status filter. All but the referrers, which leave
-// out the host's own page, add up to the view's totals: a line with no status is an error with a row of its own among
-// the status codes.
+// The lists of a view of a store hold the hits of each key under each status filter. Each list adds up to the view's
+// totals, the referrers with the view's origin. A line with no status is an error with a row of its own among the
+// status codes.
 func TestListsOfStore(t *testing.T) {
 	now := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
@@ -131,6 +131,7 @@ func TestListsOfStore(t *testing.T) {
 		{"/", "https://b.example/", 200},
 		{"/", "http://WWW.example.com:80/", 0},
 		{"/", "https://b.example/", 200},
+		{"/", "", 200},
 	} {
 		events = append(events, logparse.Event{
 			ClientIP: "192.0.2.1", Host: "example.com", Path: line.path, Referer: line.referrer, Size: 3,
@@ -143,20 +144,23 @@ func TestListsOfStore(t *testing.T) {
 	for _, tc := range []struct {
 		filter                           Filter
 		clients, referrers, status, urls map[string]int64 // the hits of each key
+		direct, ownPages                 int64            // hits
 	}{
 		{
 			Filter{},
-			map[string]int64{"unknown": 2},
+			map[string]int64{"unknown": 3},
 			map[string]int64{"https://b.example/": 2},
-			map[string]int64{"200": 2},
-			map[string]int64{"/": 2},
+			map[string]int64{"200": 3},
+			map[string]int64{"/": 3},
+			1, 0,
 		},
 		{
 			Filter{Status: kvstore.AllStatuses},
-			map[string]int64{"unknown": 4},
+			map[string]int64{"unknown": 5},
 			map[string]int64{"https://a.example/": 1, "https://b.example/": 2},
-			map[string]int64{"": 1, "200": 2, "404": 1},
-			map[string]int64{"/": 3, "/gone": 1},
+			map[string]int64{"": 1, "200": 3, "404": 1},
+			map[string]int64{"/": 4, "/gone": 1},
+			1, 1,
 		},
 		{
 			Filter{Status: kvstore.Errors},
@@ -164,19 +168,20 @@ func TestListsOfStore(t *testing.T) {
 			map[string]int64{"https://a.example/": 1},
 			map[string]int64{"": 1, "404": 1},
 			map[string]int64{"/": 1, "/gone": 1},
+			0, 1,
 		},
 	} {
-		var referred int64
-		for _, hits := range tc.referrers {
-			referred += hits
-		}
-
 		err := db.View(func(snapshot *kvstore.Snapshot) error {
 			moment := MomentOf(now, db.Location())
 
 			view, err := HostView(snapshot, "example.com", Period{Year: 2000}, tc.filter, 25, moment)
 			if err != nil {
 				return err
+			}
+
+			if view.Origin.Direct.Hits != tc.direct || view.Origin.OwnPages.Hits != tc.ownPages {
+				t.Errorf("the origin under %+v is %d direct hits and %d of own pages, want %d and %d", tc.filter,
+					view.Origin.Direct.Hits, view.Origin.OwnPages.Hits, tc.direct, tc.ownPages)
 			}
 
 			for _, list := range []struct {
@@ -186,7 +191,7 @@ func TestListsOfStore(t *testing.T) {
 				total int64
 			}{
 				{"clients", view.Clients, tc.clients, view.Totals.Hits},
-				{"referrers", view.Referrers, tc.referrers, referred},
+				{"referrers", view.Referrers, tc.referrers, view.Totals.Hits - tc.direct - tc.ownPages},
 				{"status codes", view.Status, tc.status, view.Totals.Hits},
 				{"URLs", view.URLs, tc.urls, view.Totals.Hits},
 			} {

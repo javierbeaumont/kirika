@@ -206,7 +206,7 @@ func TestFirstPage(t *testing.T) {
 			3: mostHits + "," + tiedFirst + "," + tiedLast,
 			5: mostHits + "," + tiedFirst + "," + tiedLast + "," + noPages,
 		} {
-			list, err := firstPage(store, site, monthOf(base), Filter{}, name, limit)
+			list, _, err := firstPage(store, site, monthOf(base), Filter{}, name, limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func TestFirstPageOfFiles(t *testing.T) {
 		{"/a.css", kvstore.Counts{Hits: 1, Pages: 9}}, {"/b.css", kvstore.Counts{Hits: 2}},
 	}}}
 
-	list, err := firstPage(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, "urls", 2)
+	list, _, err := firstPage(store, site, monthOf(base), Filter{Kind: kvstore.FileKind}, "urls", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestPagedList(t *testing.T) {
 		for offset := range 5 {
 			page := Page{Limit: 2, Offset: offset}
 
-			list, err := pagedList(store, site, monthOf(base), Filter{}, "urls", order, page)
+			list, _, err := pagedList(store, site, monthOf(base), Filter{}, "urls", order, page)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,7 +307,7 @@ func TestPagedListOwnPages(t *testing.T) {
 	} {
 		order, page := Order{Bandwidth, Descending}, Page{Limit: 9}
 
-		list, err := pagedList(store, site+":8443", monthOf(base), Filter{}, tc.name, order, page)
+		list, _, err := pagedList(store, site+":8443", monthOf(base), Filter{}, tc.name, order, page)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,15 +411,15 @@ func TestListViewJSON(t *testing.T) {
 	}
 }
 
-// A failed read of a first page gives its error and no list.
+// A failed read of a first page gives its error, no list and no counts.
 func TestFirstPageFails(t *testing.T) {
 	store := &fixedStore{failing: 1, values: map[kvstore.Dimension][]valueCounts{
 		kvstore.URLs: {{"/", kvstore.Counts{Hits: 1}}},
 	}}
 
-	got, err := firstPage(store, site, monthOf(base), Filter{}, "urls", 1)
-	if err != errStore || got != nil {
-		t.Errorf("a first page whose read fails = %+v, %v, want only %v", got, err, errStore)
+	got, counted, err := firstPage(store, site, monthOf(base), Filter{}, "urls", 1)
+	if err != errStore || got != nil || counted != (readCounts{}) {
+		t.Errorf("a first page whose read fails = %+v, %+v, %v, want only %v", got, counted, err, errStore)
 	}
 }
 

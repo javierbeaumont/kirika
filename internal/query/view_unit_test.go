@@ -322,6 +322,68 @@ func TestHostViewAverages(t *testing.T) {
 	}
 }
 
+// The origin of a view is its traffic from the host's own pages and its traffic with no referrer. Neither has visits,
+// nor pages under Files. A day has no origin.
+func TestHostViewOrigin(t *testing.T) {
+	referrers := []valueCounts{
+		{"http://www.example.com/a", kvstore.Counts{HitBandwidth: 20, Hits: 4, Pages: 3}},
+		{"https://example.com/", kvstore.Counts{HitBandwidth: 10, Hits: 2, Pages: 1}},
+		{"https://example.org/", kvstore.Counts{HitBandwidth: 30, Hits: 5, Pages: 2}},
+	}
+
+	for _, tc := range []struct {
+		filter    Filter
+		referrers []valueCounts
+		want      string
+	}{
+		{
+			Filter{},
+			referrers,
+			`{"direct":{"bandwidth":40,"hits":9,"pages":4,"visits":null},` +
+				`"own_pages":{"bandwidth":30,"hits":6,"pages":4,"visits":null}}`,
+		},
+		{
+			Filter{Kind: kvstore.FileKind},
+			referrers,
+			`{"direct":{"bandwidth":40,"hits":9,"pages":null,"visits":null},` +
+				`"own_pages":{"bandwidth":30,"hits":6,"pages":null,"visits":null}}`,
+		},
+		{
+			Filter{},
+			nil,
+			`{"direct":{"bandwidth":100,"hits":20,"pages":10,"visits":null},` +
+				`"own_pages":{"bandwidth":0,"hits":0,"pages":0,"visits":null}}`,
+		},
+	} {
+		for period, text := range map[Period]string{yearOf(base): "2000", monthOf(base): "2000-01"} {
+			store := &fixedStore{
+				hosts:  []string{site},
+				totals: map[string]kvstore.Counts{text: {HitBandwidth: 100, Hits: 20, Pages: 10, Visits: 7}},
+				values: map[kvstore.Dimension][]valueCounts{kvstore.Referrers: tc.referrers},
+			}
+
+			view, err := HostView(store, site, period, tc.filter, 1, lastHour)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got, err := json.Marshal(view.Origin); err != nil || string(got) != tc.want {
+				t.Errorf("the origin over %s under %+v with %d referrers is %s, %v, want %s", text, tc.filter,
+					len(tc.referrers), got, err, tc.want)
+			}
+		}
+	}
+
+	view, err := HostView(&fixedStore{hosts: []string{site}}, site, dayOf(base), Filter{}, 25, lastHour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := json.Marshal(view.Origin); err != nil || string(got) != "null" {
+		t.Errorf("the origin of a day is %s, %v, want null", got, err)
+	}
+}
+
 // Returns how many of counters are not nil.
 func present(counters []*TimeCounters) int {
 	count := 0
@@ -466,7 +528,7 @@ func TestViewJSON(t *testing.T) {
 	want := `{"averages":{"daily":` + none + `,"monthly":` + none + `,"weekdays":[` + strings.Repeat(none+",", 6) +
 		none + `]},"clients":null,"days":null,"filter":{"audience":"humans","kind":"all","status":"correct"},` +
 		`"host":"example.com","hours":[` + strings.Repeat("null,", 23) + `null],` +
-		`"left_out":null,"months":null,"period":"2000-01",` +
+		`"left_out":null,"months":null,"origin":null,"period":"2000-01",` +
 		`"ratios":{"hits_per_visit":null,"kilobytes_per_visit":null,"pages_per_visit":null,` +
 		`"visits_per_unique_visitor":null},"referrers":null,` +
 		`"status":{"sort":"","dir":"","limit":0,"offset":0,"row_count":2,"rows":[],` +

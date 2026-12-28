@@ -97,7 +97,7 @@ func HostList(
 		return ListView{}, err
 	}
 
-	list, err := pagedList(store, known, period, filter, name, order, page)
+	list, _, err := pagedList(store, known, period, filter, name, order, page)
 	if err != nil {
 		return ListView{}, err
 	}
@@ -131,55 +131,70 @@ func statusCodes(store Store, host string, period Period, filter Filter, totals 
 }
 
 // Returns the first page of the list called name of host over period under filter, at most limit rows in its default
-// order.
-func firstPage(store Store, host string, period Period, filter Filter, name string, limit int) (*List, error) {
+// order, and what a read of the list counts.
+func firstPage(
+	store Store, host string, period Period, filter Filter, name string, limit int,
+) (list *List, counted readCounts, err error) {
 	return pagedList(store, host, period, filter, name, defaultOrders[name][0], Page{Limit: limit})
 }
 
-// Returns page of the list called name of host over period under filter, by order and then by the list's default order.
+// Returns page of the list called name of host over period under filter, by order and then by the list's default order,
+// and what a read of the list counts.
 func pagedList(
 	store Store, host string, period Period, filter Filter, name string, order Order, page Page,
-) (*List, error) {
+) (list *List, counted readCounts, err error) {
 	read := func(yield func(row Row)) (kvstore.Counts, error) {
-		return breakdown(store, host, period, filter, listDimensions[name], yield)
+		counted, err = breakdown(store, host, period, filter, listDimensions[name], yield)
+
+		return counted.listed, err
 	}
 
 	rows, count, total, err := pageRows(read, slices.Concat([]Order{order}, defaultOrders[name]), page)
 	if err != nil {
-		return nil, err
+		return nil, readCounts{}, err
 	}
 
-	return &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: filter.listCounters(total)}, nil
+	list = &List{Order: order, Page: page, RowCount: count, Rows: rows, Total: filter.listCounters(total)}
+
+	return list, counted, nil
 }
 
 // Returns the rows breakdown yields and the sum of their counts.
 func everyRow(
 	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension,
 ) (rows []Row, total kvstore.Counts, err error) {
-	total, err = breakdown(store, host, period, filter, dimension, func(row Row) { rows = append(rows, row) })
+	counted, err := breakdown(store, host, period, filter, dimension, func(row Row) { rows = append(rows, row) })
 
-	return rows, total, err
+	return rows, counted.listed, err
 }
 
-// Calls yield with a row for each value of dimension that counts something for host over period under filter, and
-// returns the sum of their counts. The referrers leave out the host's own pages.
+// The sums of what a read of a dimension counts: the values listed, and the host's own pages, which the referrers leave
+// out.
+type readCounts struct {
+	listed, ownPages kvstore.Counts
+}
+
+// Calls yield with a row for each value of dimension that counts something for host over period under filter, but for
+// the host's own pages among the referrers, and returns the sums of both.
 func breakdown(
 	store Store, host string, period Period, filter Filter, dimension kvstore.Dimension, yield func(row Row),
-) (kvstore.Counts, error) {
-	var total kvstore.Counts
+) (readCounts, error) {
+	var sums readCounts
 
 	site := withoutPort(host)
 
 	err := store.Breakdown(host, period.String(), kvstore.Filter(filter), func(value string, counts []kvstore.Counts) {
 		if dimension == kvstore.Referrers && ownPage(value, site) {
+			sums.ownPages.Add(counts[0])
+
 			return
 		}
 
 		yield(Row{Key: value, ListCounters: filter.listCounters(counts[0])})
-		total.Add(counts[0])
+		sums.listed.Add(counts[0])
 	}, dimension)
 
-	return total, err
+	return sums, err
 }
 
 // Returns a list of all of rows in the default order of the list called name.
