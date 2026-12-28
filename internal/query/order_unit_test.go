@@ -75,7 +75,7 @@ func TestParseOrderRefuses(t *testing.T) {
 		"urls":      "[bandwidth entries exits hits key pages]",
 	} {
 		for _, sort := range []string{
-			"x", "Hits", " ", "bandwidth ", "entries", "exits", "visits", strings.Repeat("hits", 9),
+			"x", "Hits", " ", "bandwidth ", "entries", "exits", "host", "visits", strings.Repeat("hits", 9),
 		} {
 			if slices.Contains(columnNames[list], sort) {
 				continue
@@ -139,7 +139,7 @@ func TestOrderJSON(t *testing.T) {
 }
 
 // Rows compare by the first order that tells them apart, each in its direction, and are equal when none does. A row
-// ties with any by a counter it does not have.
+// ties with any by a host or a counter it does not have.
 func TestCompareRows(t *testing.T) {
 	row := func(key string, hits int64) Row {
 		return Row{Key: key, Hits: hits}
@@ -153,7 +153,12 @@ func TestCompareRows(t *testing.T) {
 		return Row{Key: key, Entries: &entries, Exits: &exits}
 	}
 
+	hosted := func(host, key string) Row {
+		return Row{Host: &host, Key: key}
+	}
+
 	byHits, byKey, byPages := Order{Hits, Descending}, Order{Key, Ascending}, Order{Pages, Descending}
+	byHost := Order{Host, Ascending}
 
 	for _, tc := range []struct {
 		left, right Row
@@ -173,6 +178,11 @@ func TestCompareRows(t *testing.T) {
 		{paged("a", 2), paged("b", 2), []Order{byPages, byKey}, -1},
 		{row("a", 1), row("b", 2), []Order{byPages, byHits}, 1},
 		{Row{Key: "a", Bandwidth: 1}, Row{Key: "b", Bandwidth: 2}, []Order{{Bandwidth, Descending}, byKey}, 1},
+		{hosted("a", "2"), hosted("b", "1"), []Order{byHost, byKey}, -1},
+		{hosted("a", "2"), hosted("b", "1"), []Order{{Host, Descending}, byKey}, 1},
+		{hosted("a", "1"), hosted("b", "1"), []Order{byKey, byHost}, -1},
+		{hosted("a", "2"), hosted("a", "1"), []Order{byHost, byKey}, 1},
+		{hosted("b", "1"), row("2", 0), []Order{byHost, byKey}, -1},
 		{visited("a", 1, 2), visited("b", 2, 1), []Order{{Entries, Descending}, byKey}, 1},
 		{visited("a", 2, 1), visited("b", 1, 2), []Order{{Exits, Descending}, byKey}, 1},
 		{visited("a", 1, 1), row("b", 1), []Order{{Entries, Descending}, {Exits, Descending}, byKey}, -1},

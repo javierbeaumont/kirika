@@ -30,7 +30,7 @@ import (
 // ErrUnknownList is the error of a list that is none of the paged ones.
 var ErrUnknownList = errors.New("query: unknown list")
 
-// Column is what orders a list: the key of its rows or one of their counters.
+// Column is what orders a list: the host or the key of its rows, or one of their counters.
 type Column string
 
 // Columns.
@@ -39,6 +39,7 @@ const (
 	Entries   Column = "entries"
 	Exits     Column = "exits"
 	Hits      Column = "hits"
+	Host      Column = "host"
 	Key       Column = "key"
 	Pages     Column = "pages"
 	Visits    Column = "visits"
@@ -72,7 +73,7 @@ var defaultOrders = map[string][]Order{
 	"hosts":     {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 	"referrers": {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
 	"status":    {{Key, Ascending}},
-	"urls":      {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}},
+	"urls":      {{Pages, Descending}, {Hits, Descending}, {Key, Ascending}, {Host, Ascending}},
 }
 
 // ParseOrder returns the order of a paged list that sort and dir name: one of the list's columns, and asc or desc. ""
@@ -117,13 +118,15 @@ func compareRows(left, right Row, orders []Order) int {
 		case Bandwidth:
 			compared = cmp.Compare(left.Bandwidth, right.Bandwidth)
 		case Entries:
-			compared = compareCounters(left.Entries, right.Entries)
+			compared = compareOptional(left.Entries, right.Entries)
 		case Exits:
-			compared = compareCounters(left.Exits, right.Exits)
+			compared = compareOptional(left.Exits, right.Exits)
 		case Hits:
 			compared = cmp.Compare(left.Hits, right.Hits)
+		case Host:
+			compared = compareOptional(left.Host, right.Host)
 		case Pages:
-			compared = compareCounters(left.Pages, right.Pages)
+			compared = compareOptional(left.Pages, right.Pages)
 		default:
 			compared = strings.Compare(left.Key, right.Key)
 		}
@@ -140,8 +143,8 @@ func compareRows(left, right Row, orders []Order) int {
 	return 0
 }
 
-// Compares two counters. One that does not apply ties with any.
-func compareCounters(left, right *int64) int {
+// Compares two values. Nil ties with any.
+func compareOptional[Value cmp.Ordered](left, right *Value) int {
 	if left == nil || right == nil {
 		return 0
 	}

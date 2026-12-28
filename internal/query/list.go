@@ -43,9 +43,10 @@ type ListCounters struct {
 	Exits   *int64 `json:"exits"`
 }
 
-// Row is a value of a list with its counters.
+// Row is a value of a list with its counters and, only among the URLs of every host, its host.
 type Row struct {
-	Key string `json:"key"`
+	Host *string `json:"host,omitempty"`
+	Key  string  `json:"key"`
 
 	ListCounters
 }
@@ -99,7 +100,7 @@ func HostList(
 		return ListView{}, err
 	}
 
-	list, _, err := pagedList(store, []string{known}, period, filter, name, order, page)
+	list, _, err := pagedList(store, []string{known}, period, filter, name, breakdown, order, page)
 	if err != nil {
 		return ListView{}, err
 	}
@@ -135,15 +136,15 @@ func statusCodes(store Store, hosts []string, period Period, filter Filter, tota
 // Returns the first page of the list called name of hosts over period under filter, at most limit rows in its default
 // order, and what a read of the list counts.
 func firstPage(
-	store Store, hosts []string, period Period, filter Filter, name string, limit int,
+	store Store, hosts []string, period Period, filter Filter, name string, readRows rowReader, limit int,
 ) (list *List, counted readCounts, err error) {
-	return pagedList(store, hosts, period, filter, name, defaultOrders[name][0], Page{Limit: limit})
+	return pagedList(store, hosts, period, filter, name, readRows, defaultOrders[name][0], Page{Limit: limit})
 }
 
 // Returns page of the list called name of hosts over period under filter, by order and then by the list's default
 // order, and what a read of the list counts.
 func pagedList(
-	store Store, hosts []string, period Period, filter Filter, name string, order Order, page Page,
+	store Store, hosts []string, period Period, filter Filter, name string, readRows rowReader, order Order, page Page,
 ) (list *List, counted readCounts, err error) {
 	dimensions := listDimensions[name]
 	if !filter.countsVisits() {
@@ -151,7 +152,7 @@ func pagedList(
 	}
 
 	read := func(yield func(row Row)) error {
-		counted, err = breakdown(store, hosts, period, filter, yield, dimensions...)
+		counted, err = readRows(store, hosts, period, filter, yield, dimensions...)
 
 		return err
 	}
@@ -201,6 +202,11 @@ type readCounts struct {
 	listed   []kvstore.Counts
 	ownPages kvstore.Counts
 }
+
+// A reader of a list's rows: breakdown or breakdownByHost.
+type rowReader func(
+	store Store, hosts []string, period Period, filter Filter, yield func(row Row), dimensions ...kvstore.Dimension,
+) (readCounts, error)
 
 // Calls yield with a row for each value that the first of dimensions counts for hosts together over period under
 // filter, but for each host's own pages among the referrers. Returns the sums of both, with the values that only the
@@ -255,6 +261,30 @@ func breakdown(
 	}
 
 	finish()
+
+	return sums, nil
+}
+
+// Does for the URLs what breakdown does, with each host's paths in rows of their own, which carry the host. Reading one
+// host at a time takes less time and memory than all together.
+func breakdownByHost(
+	store Store, hosts []string, period Period, filter Filter, yield func(row Row), dimensions ...kvstore.Dimension,
+) (readCounts, error) {
+	sums := readCounts{listed: make([]kvstore.Counts, len(dimensions))}
+
+	for _, host := range hosts {
+		yieldOfHost := func(row Row) {
+			row.Host = &host
+			yield(row)
+		}
+
+		counted, err := breakdown(store, []string{host}, period, filter, yieldOfHost, dimensions...)
+		if err != nil {
+			return readCounts{}, err
+		}
+
+		addCounts(sums.listed, counted.listed)
+	}
 
 	return sums, nil
 }

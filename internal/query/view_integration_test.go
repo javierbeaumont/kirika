@@ -159,6 +159,13 @@ func TestOverviewOfStore(t *testing.T) {
 				`[{"key":"https://example.org/","bandwidth":3,"hits":1,"pages":1,"visits":null,"entries":null,` +
 					`"exits":null}]`,
 			},
+			{
+				"the URLs", view.URLs.Rows,
+				`[{"host":"example.com","key":"/","bandwidth":3,"hits":1,"pages":1,"visits":null,"entries":1,` +
+					`"exits":0},` +
+					`{"host":"example.org","key":"/","bandwidth":5,"hits":1,"pages":1,"visits":null,"entries":1,` +
+					`"exits":0}]`,
+			},
 			{"the totals", view.Totals, `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the month 1", view.Months[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":1}`},
 			{"the day 1", view.Days[0], `{"bandwidth":8,"hits":2,"pages":2,"visits":2,"unique_visitors":null}`},
