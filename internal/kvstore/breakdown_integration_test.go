@@ -29,6 +29,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
@@ -40,7 +41,7 @@ func breakdown(t *testing.T, db *DB, host string, dimension Dimension, period st
 	byValue, err := viewed(db, func(snapshot *Snapshot) (map[string]Counts, error) {
 		byValue := map[string]Counts{}
 
-		return byValue, snapshot.Breakdown(host, period, filter, func(value string, counts []Counts) {
+		return byValue, snapshot.Breakdown([]string{host}, period, filter, func(value, _ string, counts []Counts) {
 			byValue[value] = counts[0]
 		}, dimension)
 	})
@@ -101,14 +102,14 @@ func TestBreakdownCorrupt(t *testing.T) {
 	err := db.View(func(snapshot *Snapshot) error {
 		var yielded []string
 
-		err := snapshot.Breakdown("bad", "2000", Filter{}, func(value string, _ []Counts) {
+		err := snapshot.Breakdown([]string{"bad"}, "2000", Filter{}, func(value, _ string, _ []Counts) {
 			yielded = append(yielded, value)
 		}, URLs)
 		if !errors.Is(err, errBadValue) || !reflect.DeepEqual(yielded, []string{"+"}) {
 			t.Errorf("Breakdown: err = %v after %q, want errBadValue after the first value", err, yielded)
 		}
 
-		err = snapshot.Breakdown("first", "2000", Filter{}, func(string, []Counts) {
+		err = snapshot.Breakdown([]string{"first"}, "2000", Filter{}, func(string, string, []Counts) {
 			t.Error("Breakdown of a month whose first value is corrupt called yield")
 		}, URLs)
 		if !errors.Is(err, errBadValue) {
@@ -149,7 +150,7 @@ func rows(t *testing.T, db *DB, period string, filter Filter, dimensions ...Dime
 	got, err := viewed(db, func(snapshot *Snapshot) ([]string, error) {
 		var got []string
 
-		err := snapshot.Breakdown("h", period, filter, func(value string, counts []Counts) {
+		err := snapshot.Breakdown([]string{"h"}, period, filter, func(value, _ string, counts []Counts) {
 			got = append(got, fmt.Sprintf("%s %+v", value, counts))
 		}, dimensions...)
 
@@ -191,6 +192,97 @@ func TestBreakdownOrder(t *testing.T) {
 	}
 }
 
+// The values come in order, each once for every host that counts something of it, with its months added. The hosts come
+// in the order and by the name asked, and those of a value share its text.
+func TestBreakdownHosts(t *testing.T) {
+	db := openStore(t)
+	flush(t, db,
+		page("first", "/b", 200, 1, at(1, 0)),
+		page("first", "/b", 200, 1, at(1, 0).AddDate(0, 1, 0)),
+		page("first", "/a", 404, 1, at(1, 0)),
+		page("first", "/c", 200, 1, at(1, 0).AddDate(0, 2, 0)),
+		page("second", "/a", 200, 1, at(1, 0)),
+		page("second", "/b", 200, 1, at(1, 0)),
+		page("second", "/b", 200, 1, at(1, 0).AddDate(0, 2, 0)),
+		page("second", "/d", 200, 1, at(1, 0)),
+		page("third", "/b", 200, 1, at(1, 0)),
+	)
+
+	for _, tc := range []struct {
+		hosts, want []string
+	}{
+		{nil, nil},
+		{[]string{"none"}, nil},
+		{[]string{"first", "none", "second"}, []string{
+			"/a second 1", "/b first 2", "/b second 2", "/c first 1", "/d second 1",
+		}},
+		{[]string{"Second", "first"}, []string{
+			"/a Second 1", "/b Second 2", "/b first 2", "/c first 1", "/d Second 1",
+		}},
+	} {
+		var (
+			got  []string
+			last string
+		)
+
+		err := db.View(func(snapshot *Snapshot) error {
+			return snapshot.Breakdown(tc.hosts, "2000", Filter{}, func(value, host string, counts []Counts) {
+				if value == last && unsafe.StringData(value) != unsafe.StringData(last) {
+					t.Errorf("Breakdown of the hosts %q makes the text of %s again for %s", tc.hosts, value, host)
+				}
+
+				last = value
+				got = append(got, fmt.Sprint(value, " ", host, " ", counts[0].Hits))
+			}, URLs)
+		})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("Breakdown of the hosts %q = %q, %v, want %q", tc.hosts, got, err, tc.want)
+		}
+	}
+}
+
+// A year's breakdown opens a cursor for each month with data and, unless December is one, another that finds no more.
+func TestBreakdownCursors(t *testing.T) {
+	db, empty := openStore(t), openStore(t)
+	flush(t, db,
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 2, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 3, 0)),
+		page("h", "/", 404, 1, at(1, 0).AddDate(0, 4, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(0, 7, 0)),
+		page("h", "/", 200, 1, at(1, 0).AddDate(1, 0, 0)),
+		page("last", "/", 200, 1, at(1, 0).AddDate(0, 11, 0)),
+	)
+
+	for _, tc := range []struct {
+		db            *DB
+		host          string
+		hits, cursors int64
+	}{{db, "h", 3, 5}, {db, "last", 1, 1}, {db, "none", 0, 1}, {empty, "empty", 0, 1}} {
+		err := tc.db.View(func(snapshot *Snapshot) error {
+			var hits int64
+
+			before := snapshot.tx.Stats()
+
+			err := snapshot.Breakdown([]string{tc.host}, "2000", Filter{}, func(_, _ string, counts []Counts) {
+				hits += counts[0].Hits
+			}, URLs)
+
+			after := snapshot.tx.Stats()
+
+			cursors := after.GetCursorCount() - before.GetCursorCount() - 1 // the one that finds the bucket
+			if hits != tc.hits || cursors != tc.cursors {
+				t.Errorf("Breakdown of %s counts %d hits with %d cursors, want %d with %d", tc.host, hits, cursors,
+					tc.hits, tc.cursors)
+			}
+
+			return err
+		})
+		if err != nil {
+			t.Errorf("Breakdown of %s: %v", tc.host, err)
+		}
+	}
+}
+
 // The values of twelve months and two dimensions come in order, each once, with the hits of its months in its dimension
 // and none in the other.
 func TestBreakdownMonths(t *testing.T) {
@@ -223,7 +315,7 @@ func TestBreakdownMonths(t *testing.T) {
 	got := map[string][2]int64{}
 
 	err := db.View(func(snapshot *Snapshot) error {
-		return snapshot.Breakdown("h", "2000", Filter{}, func(value string, counts []Counts) {
+		return snapshot.Breakdown([]string{"h"}, "2000", Filter{}, func(value, _ string, counts []Counts) {
 			values = append(values, value)
 			got[value] = [2]int64{counts[0].Hits, counts[1].Hits}
 		}, Referrers, URLs)

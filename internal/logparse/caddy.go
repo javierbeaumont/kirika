@@ -28,7 +28,7 @@ import (
 )
 
 // The first Unix second of year 10000, past the years Event allows.
-const maxTs = 253402300800
+const maxTimestamp = 253402300800
 
 // ErrNotAccessLog is returned for an entry of a logger other than an access log, whatever its other fields, and for a
 // line that decodes but has no request method, such as a server-startup line.
@@ -46,10 +46,10 @@ type caddyLine struct {
 		URI      string              `json:"uri"`
 	} `json:"request"`
 
-	RespHeaders map[string][]string `json:"resp_headers"`
-	Size        int64               `json:"size"`
-	Status      int                 `json:"status"`
-	Ts          float64             `json:"ts"`
+	ResponseHeaders map[string][]string `json:"resp_headers"`
+	Size            int64               `json:"size"`
+	Status          int                 `json:"status"`
+	Timestamp       float64             `json:"ts"`
 }
 
 // ParseCaddyJSON parses a Caddy JSON access-log line into an Event, or returns ErrNotAccessLog.
@@ -69,7 +69,7 @@ func ParseCaddyJSON(line []byte) (Event, error) {
 		return Event{}, ErrNotAccessLog
 	}
 
-	if entry.Ts <= 0 || entry.Ts >= maxTs {
+	if entry.Timestamp <= 0 || entry.Timestamp >= maxTimestamp {
 		return Event{}, errors.New("caddy: ts is missing or outside years 1970-9999")
 	}
 
@@ -82,16 +82,16 @@ func ParseCaddyJSON(line []byte) (Event, error) {
 
 	event := Event{
 		ClientIP:     clientAddr(clientIP),
-		FirstPart:    firstPart(headerFirst(entry.RespHeaders, "Content-Range"), headerFirst(headers, "Range")),
+		FirstPart:    firstPart(headerFirst(entry.ResponseHeaders, "Content-Range"), headerFirst(headers, "Range")),
 		HasUserAgent: headers != nil,
 		Host:         VHost(entry.Request.Host),
 		Method:       entry.Request.Method,
 		Path:         stripQuery(entry.Request.URI),
-		Referer:      headerFirst(headers, "Referer"),
+		Referer:      headerValue(headerFirst(headers, "Referer")),
 		Size:         entry.Size,
 		Status:       entry.Status,
-		Time:         unixFloat(entry.Ts),
-		UserAgent:    headerFirst(headers, "User-Agent"),
+		Time:         unixFloat(entry.Timestamp),
+		UserAgent:    headerValue(headerFirst(headers, "User-Agent")),
 	}
 	if err := event.check(); err != nil {
 		return Event{}, fmt.Errorf("caddy: %w", err)
@@ -156,11 +156,9 @@ func headerFirst(h map[string][]string, name string) string {
 
 // Returns the request target with any "?query" removed.
 func stripQuery(uri string) string {
-	if i := strings.IndexByte(uri, '?'); i >= 0 {
-		return uri[:i]
-	}
+	path, _, _ := strings.Cut(uri, "?")
 
-	return uri
+	return path
 }
 
 // Converts Caddy's fractional-seconds timestamp to a UTC time.

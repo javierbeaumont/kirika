@@ -38,11 +38,11 @@ type Event struct {
 	Host         string    // vhost as VHost returns it
 	Method       string    // HTTP method (GET, POST, ...)
 	Path         string    // URI without its query string, its escapes as the log wrote them
-	Referer      string    // Referer header
+	Referer      string    // Referer header, empty when logged as "-"
 	Size         int64     // response size in bytes as the log counts it, never negative
 	Status       int       // HTTP status code, 100-999, or 0 when the log has none
 	Time         time.Time // request time, UTC, in years 1-9999
-	UserAgent    string    // User-Agent header
+	UserAgent    string    // User-Agent header, empty when logged as "-"
 }
 
 // Returns an error for a field outside the range Event documents.
@@ -57,6 +57,18 @@ func (ev Event) check() error {
 	}
 
 	return nil
+}
+
+// Returns a logged Referer or User-Agent as Event documents it. An NCSA log writes "-" for a header not sent, so a "-"
+// counts as not sent in every format, as in AWStats:
+// https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L19568
+// https://github.com/eldy/AWStats/blob/AWSTATS_8_0/wwwroot/cgi-bin/awstats.pl#L20369
+func headerValue(logged string) string {
+	if logged == "-" {
+		return ""
+	}
+
+	return logged
 }
 
 // Returns a client address without its port, which changes with each connection, and an IPv6 address without its

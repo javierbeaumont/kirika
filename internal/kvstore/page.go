@@ -91,23 +91,20 @@ func cutAt(value, chars string) string {
 // escapes are decoded. Anything else there, such as a byte that is not UTF-8 or a malformed escape, means the path has
 // none.
 func extension(path string) string {
-	dot := strings.LastIndexByte(path, '.')
-	if dot < 0 {
-		return ""
-	}
+	_, escaped, _ := strings.CutLast(path, ".")
 
-	ext, err := url.PathUnescape(path[dot+1:])
+	unescaped, err := url.PathUnescape(escaped)
 	if err != nil {
 		return ""
 	}
 
-	for _, char := range ext {
+	for _, char := range unescaped {
 		if !wordRune(char) {
 			return ""
 		}
 	}
 
-	return strings.ToLower(ext)
+	return strings.ToLower(unescaped)
 }
 
 // Reports whether char is a word character, as Perl's \w defines it for Unicode.

@@ -113,15 +113,6 @@ func parseCLF(scanner *clfScanner) (Event, error) {
 		return Event{}, scanner.err
 	}
 
-	// NCSA logs a literal "-" for an absent referer/user-agent.
-	if referer == "-" {
-		referer = ""
-	}
-
-	if userAgent == "-" {
-		userAgent = ""
-	}
-
 	requestTime, err := parseNCSATime(timestamp)
 	if err != nil {
 		return Event{}, errors.New("time is invalid")
@@ -134,9 +125,9 @@ func parseCLF(scanner *clfScanner) (Event, error) {
 		HasUserAgent: hasUserAgent,
 		Method:       method,
 		Path:         stripQuery(target),
-		Referer:      referer,
+		Referer:      headerValue(referer),
 		Time:         requestTime.UTC(),
-		UserAgent:    userAgent,
+		UserAgent:    headerValue(userAgent),
 	}
 
 	if size != "-" {

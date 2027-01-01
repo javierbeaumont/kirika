@@ -19,10 +19,72 @@
 
 package query
 
-// Counters are the counters of anything counted. One that does not apply is nil, which JSON holds as null.
+import "github.com/javierbeaumont/kirika/internal/kvstore"
+
+// Counters are the counters of anything counted. One that does not apply is nil, which the JSON leaves out.
 type Counters struct {
 	Bandwidth int64  `json:"bandwidth"`
 	Hits      int64  `json:"hits"`
-	Pages     *int64 `json:"pages"`
-	Visits    *int64 `json:"visits"`
+	Pages     *int64 `json:"pages,omitempty"`
+	Visits    *int64 `json:"visits,omitempty"`
+}
+
+// TimeCounters are the counters of a period or of an hour of the day.
+type TimeCounters struct {
+	Counters
+
+	UniqueVisitors *int64 `json:"unique_visitors,omitempty"`
+}
+
+// Returns the counters of counts that apply under f.
+func (f Filter) counters(counts kvstore.Counts) Counters {
+	counters := Counters{Bandwidth: counts.HitBandwidth, Hits: counts.Hits}
+
+	if f.countsPages() {
+		counters.Pages = &counts.Pages
+	}
+
+	if f.countsVisits() {
+		counters.Visits = &counts.Visits
+	}
+
+	return counters
+}
+
+// Returns the counters of counts that apply under f to a row or the total of a list of a dimension's values, which have
+// no visits. For URLs, where visits apply, counts goes on with those of their entries and then of their exits.
+func (f Filter) listCounters(counts ...kvstore.Counts) ListCounters {
+	counters := ListCounters{Counters: f.counters(counts[0])}
+	counters.Visits = nil
+
+	if len(counts) > 1 {
+		counters.Entries, counters.Exits = new(counts[1].Visits), new(counts[2].Visits)
+	}
+
+	return counters
+}
+
+// Reports whether pages apply under f: files have none.
+func (f Filter) countsPages() bool {
+	return f.Kind != kvstore.FileKind
+}
+
+// Reports whether unique visitors apply under f over period: only pages make them, and the store keeps them by month.
+func (f Filter) countsUnique(period Period) bool {
+	return f.countsPages() && period.Day == 0
+}
+
+// Reports whether visits apply under f: only correct pages make them.
+func (f Filter) countsVisits() bool {
+	return f.countsPages() && f.Status != kvstore.Errors
+}
+
+// Returns the bandwidth, the hits and the pages of whole that part does not count.
+func remainder(whole, part kvstore.Counts) kvstore.Counts {
+	return kvstore.Counts{
+		// The bytes of files are a difference of capped counters, so a part can hold more than the whole.
+		HitBandwidth: max(0, whole.HitBandwidth-part.HitBandwidth),
+		Hits:         whole.Hits - part.Hits,
+		Pages:        whole.Pages - part.Pages,
+	}
 }

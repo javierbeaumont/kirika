@@ -1501,9 +1501,9 @@ func TestReadNoUserAgent(t *testing.T) {
 	kinds := map[string]kvstore.Counts{}
 
 	err := db.View(func(snapshot *kvstore.Snapshot) error {
-		return snapshot.Breakdown("h", "2000", kvstore.Filter{}, func(kind string, counts []kvstore.Counts) {
-			kinds[kind] = counts[0]
-		}, kvstore.ClientKinds)
+		add := func(kind, _ string, counts []kvstore.Counts) { kinds[kind] = counts[0] }
+
+		return snapshot.Breakdown([]string{"h"}, "2000", kvstore.Filter{}, add, kvstore.ClientKinds)
 	})
 	if err != nil {
 		t.Fatalf("Breakdown: %v", err)

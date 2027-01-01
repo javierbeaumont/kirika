@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/axiomhq/hyperloglog"
 	"github.com/javierbeaumont/kirika/internal/logparse"
 )
 
@@ -176,22 +177,35 @@ func TestLoadSketchCopies(t *testing.T) {
 	}
 }
 
-// Each byte of a sparse and a dense sketch is altered, and whatever loadSketch accepts merges and estimates without an
-// error or a fault.
+// Each byte of a sparse and a dense sketch is altered, and whatever loadSketch accepts merges before or after another
+// and estimates without an error or a fault.
 func TestLoadSketchCorrupt(t *testing.T) {
-	for _, b := range [][]byte{blob(t, hllPrecision, 100), blob(t, hllPrecision, 20000)} {
-		for i := range b {
-			for _, v := range []byte{0, 1, 0x7f, 0x80, 0xff} {
-				c := bytes.Clone(b)
-				c[i] = v
+	sound, ok := loadSketch(blob(t, hllPrecision, 100))
+	if !ok {
+		t.Fatal("loadSketch refused a valid sketch")
+	}
 
-				if sk, ok := loadSketch(c); ok {
-					acc := newSketch()
-					if err := acc.Merge(sk); err != nil {
-						t.Fatalf("byte %d = %#x: merge: %v", i, v, err)
+	for _, stored := range [][]byte{blob(t, hllPrecision, 100), blob(t, hllPrecision, 20000)} {
+		for place := range stored {
+			for _, value := range []byte{0, 1, 0x7f, 0x80, 0xff} {
+				altered := bytes.Clone(stored)
+				altered[place] = value
+
+				sketch, ok := loadSketch(altered)
+				if !ok {
+					continue
+				}
+
+				for _, order := range [][]*hyperloglog.Sketch{{sketch, sound}, {sound, sketch}} {
+					var total hyperloglog.Sketch
+
+					for _, merged := range order {
+						if err := total.Merge(merged); err != nil {
+							t.Fatalf("byte %d = %#x: merge: %v", place, value, err)
+						}
+
+						total.Estimate()
 					}
-
-					acc.Estimate()
 				}
 			}
 		}

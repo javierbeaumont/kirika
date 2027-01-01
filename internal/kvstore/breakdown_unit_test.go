@@ -24,38 +24,73 @@ package kvstore
 import (
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 )
 
-// Sinking a month puts it under the least of its children until neither is on a lesser value, and leaves an empty heap
-// as it is.
-func TestSink(t *testing.T) {
-	for _, tc := range []struct{ name, heap, want string }{
-		{"no month", "", ""},
-		{"one month", "a", "a"},
-		{"only a left child, lesser", "ba", "ab"},
-		{"the right child the least", "cba", "abc"},
-		{"the left child the least", "cab", "acb"},
-		{"equal children", "baa", "aba"},
-		{"already the least", "abc", "abc"},
-		{"two levels down", "zbcdefg", "bdczefg"},
-		{"down to a level with one child", "zbcd", "bdcz"},
+// A merge gives the values of its months in order, whatever the number of months, the order they come in and how soon
+// each ends.
+func TestMonthMerge(t *testing.T) {
+	for _, months := range [][]string{
+		{},
+		{"abc"},
+		{"abc", "def"},
+		{"def", "abc"},
+		{"a", "bcdef"},
+		{"bcdef", "a"},
+		{"adg", "beh", "cfi"},
+		{"cfi", "beh", "adg"},
+		{"abc", "abc", "abc"},
+		{"e", "d", "c", "b", "a"},
+		{"ag", "bf", "ce", "d", "a", "bcdefg"},
+		{"g", "ag", "f", "bf", "e", "ce", "d"},
+		{"a", "b", "c", "d", "e", "f", "g", "abcdefgh"},
 	} {
-		var heap []*monthCursor
-		for _, value := range tc.heap {
-			heap = append(heap, &monthCursor{value: []byte(string(value))})
+		var found []*monthCursor
+		for _, values := range months {
+			found = append(found, &monthCursor{value: []byte(values)[:1], prefix: []byte(values)[1:]})
 		}
 
-		sink(heap, 0)
+		want := strings.Split(strings.Join(months, ""), "")
+		slices.Sort(want)
 
-		got := ""
-		for _, month := range heap {
-			got += string(month.value)
+		var got []string
+
+		merge := newMonthMerge(found)
+		for len(merge) > 0 && !merge[0].ended && len(got) <= len(want) {
+			month := merge[0]
+			got = append(got, string(month.value))
+
+			if month.ended = len(month.prefix) == 0; !month.ended {
+				month.value, month.prefix = month.prefix[:1], month.prefix[1:]
+			}
+
+			merge.play(month)
 		}
 
-		if got != tc.want {
-			t.Errorf("%s: %q sunk = %q, want %q", tc.name, tc.heap, got, tc.want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q merged = %q, want %q", months, got, want)
 		}
+	}
+}
+
+// Months on the same value come in the order their hosts were asked in.
+func TestMonthMergeHosts(t *testing.T) {
+	var months []*monthCursor
+	for _, host := range []int{2, 0, 3, 1} {
+		months = append(months, &monthCursor{host: host, value: []byte("a")})
+	}
+
+	merge := newMonthMerge(months)
+	for host := range months {
+		month := merge[0]
+		if month.host != host {
+			t.Fatalf("month %d merged is of host %d, want %d", host, month.host, host)
+		}
+
+		month.ended = true
+		merge.play(month)
 	}
 }
 
@@ -63,39 +98,39 @@ func TestSink(t *testing.T) {
 // call with none. It also refuses a day, a period that is not a year, a month or a day and a filter with an unknown
 // value, and panics outside a View.
 func TestBreakdownRefuses(t *testing.T) {
-	snapshot := &Snapshot{}
+	hosts, snapshot := []string{"h"}, &Snapshot{}
 
 	for _, dimension := range []Dimension{0, math.MaxUint8} {
 		for _, dimensions := range [][]Dimension{{dimension}, {URLs, dimension}} {
-			err := snapshot.Breakdown("h", "2000", Filter{}, discard, dimensions...)
+			err := snapshot.Breakdown(hosts, "2000", Filter{}, discard, dimensions...)
 			if !errors.Is(err, errBadDimension) {
 				t.Errorf("Breakdown of dimensions %d: err = %v, want errBadDimension", dimensions, err)
 			}
 		}
 	}
 
-	if err := snapshot.Breakdown("h", "2000-13", Filter{}, discard, 0); !errors.Is(err, errBadDimension) {
+	if err := snapshot.Breakdown(hosts, "2000-13", Filter{}, discard, 0); !errors.Is(err, errBadDimension) {
 		t.Errorf("Breakdown of an unknown dimension and a bad period: err = %v, want errBadDimension", err)
 	}
 
-	if err := snapshot.Breakdown("h", "2000", Filter{}, discard); !errors.Is(err, errNoDimension) {
+	if err := snapshot.Breakdown(hosts, "2000", Filter{}, discard); !errors.Is(err, errNoDimension) {
 		t.Errorf("Breakdown of no dimension: err = %v, want errNoDimension", err)
 	}
 
-	if err := snapshot.Breakdown("h", "2000-01-01", Filter{}, discard, URLs); !errors.Is(err, errDayBreakdown) {
+	if err := snapshot.Breakdown(hosts, "2000-01-01", Filter{}, discard, URLs); !errors.Is(err, errDayBreakdown) {
 		t.Errorf("Breakdown of a day: err = %v, want errDayBreakdown", err)
 	}
 
-	if err := snapshot.Breakdown("h", "2000-13", Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
+	if err := snapshot.Breakdown(hosts, "2000-13", Filter{}, discard, URLs); !errors.Is(err, errBadPeriod) {
 		t.Errorf("Breakdown of the month 13: err = %v, want errBadPeriod", err)
 	}
 
-	err := snapshot.Breakdown("h", "2000", Filter{Kind: FileKind + 1}, discard, URLs)
+	err := snapshot.Breakdown(hosts, "2000", Filter{Kind: FileKind + 1}, discard, URLs)
 	if !errors.Is(err, errBadFilter) {
 		t.Errorf("Breakdown with an unknown kind: err = %v, want errBadFilter", err)
 	}
 
-	got := panicOf(func() { _ = snapshot.Breakdown("h", "2000", Filter{}, discard, URLs) })
+	got := panicOf(func() { _ = snapshot.Breakdown(hosts, "2000", Filter{}, discard, URLs) })
 	if got != outsideView {
 		t.Errorf("Breakdown outside a View panicked with %q, want %q", got, outsideView)
 	}

@@ -62,7 +62,7 @@ func TestParseCaddyJSONClientIP(t *testing.T) {
 
 // Each error names the field it refused, if any, and quotes neither a value nor a header's name.
 func TestParseCaddyJSONErrors(t *testing.T) {
-	const wrongTs = "caddy: ts is missing or outside years 1970-9999"
+	const wrongTimestamp = "caddy: ts is missing or outside years 1970-9999"
 
 	for _, tc := range []struct {
 		line []byte
@@ -73,11 +73,11 @@ func TestParseCaddyJSONErrors(t *testing.T) {
 		{[]byte(`"192.0.2.1"`), "caddy: not a JSON object"},
 		{[]byte(`[192]`), "caddy: not a JSON object"},
 		{caddyEntry(`"946684800"`, "200", "1"), "caddy: ts has the wrong type"},
-		{caddyEntry("0", "200", "1"), wrongTs},
-		{caddyEntry("-1", "200", "1"), wrongTs},
-		{caddyEntry("253402300800", "200", "1"), wrongTs},
-		{caddyEntry("1e30", "200", "1"), wrongTs},
-		{[]byte(`{"request":{"method":"GET","uri":"/"},"status":200,"size":1}`), wrongTs},
+		{caddyEntry("0", "200", "1"), wrongTimestamp},
+		{caddyEntry("-1", "200", "1"), wrongTimestamp},
+		{caddyEntry("253402300800", "200", "1"), wrongTimestamp},
+		{caddyEntry("1e30", "200", "1"), wrongTimestamp},
+		{[]byte(`{"request":{"method":"GET","uri":"/"},"status":200,"size":1}`), wrongTimestamp},
 		{caddyEntry("946684800", `"200"`, "1"), "caddy: status has the wrong type"},
 		{caddyEntry("946684800", "200.5", "1"), "caddy: status has the wrong type"},
 		{caddyEntry("946684800", "1e400", "1"), "caddy: status has the wrong type"},
@@ -212,11 +212,13 @@ func TestHeaderFirstOrder(t *testing.T) {
 }
 
 func TestParseCaddyJSONHeaders(t *testing.T) {
-	for _, tc := range []struct{ headers, referer, ua string }{
+	for _, tc := range []struct{ headers, referer, userAgent string }{
 		{`{"Referer":["https://a.example/","https://b.example/"],"User-Agent":["ua/1"]}`, "https://a.example/", "ua/1"},
 		{`{"referer":["https://ref.example/"],"user-agent":["ua/1.0"]}`, "https://ref.example/", "ua/1.0"},
 		{`{"Referer":["https://upper.example/"],"referer":["https://lower.example/"]}`, "https://upper.example/", ""},
 		{`{"Referer":[],"referer":["https://lower.example/"]}`, "https://lower.example/", ""},
+		{`{"Referer":["-"],"User-Agent":["-"]}`, "", ""},
+		{`{"Referer":["-a"],"User-Agent":["--"]}`, "-a", "--"},
 		{`{"Accept":["*/*"]}`, "", ""},
 	} {
 		got, err := ParseCaddyJSON(caddyRequest(`"headers":` + tc.headers))
@@ -224,8 +226,9 @@ func TestParseCaddyJSONHeaders(t *testing.T) {
 			t.Fatalf("%s: parse: %v", tc.headers, err)
 		}
 
-		if got.Referer != tc.referer || got.UserAgent != tc.ua {
-			t.Errorf("%s: referer/ua = %q/%q, want %q/%q", tc.headers, got.Referer, got.UserAgent, tc.referer, tc.ua)
+		if got.Referer != tc.referer || got.UserAgent != tc.userAgent {
+			t.Errorf("%s: referer/ua = %q/%q, want %q/%q", tc.headers, got.Referer, got.UserAgent, tc.referer,
+				tc.userAgent)
 		}
 	}
 }
@@ -239,6 +242,7 @@ func TestParseCaddyJSONHasUserAgent(t *testing.T) {
 		{`"host":"example.com"`, false},
 		{`"headers":{}`, true},
 		{`"headers":{"Accept":["*/*"]}`, true},
+		{`"headers":{"User-Agent":["-"]}`, true},
 	} {
 		got, err := ParseCaddyJSON(caddyRequest(tc.fields))
 		if err != nil {

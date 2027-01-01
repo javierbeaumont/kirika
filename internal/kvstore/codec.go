@@ -111,41 +111,47 @@ func encodeTally(t tally) []byte {
 	return b
 }
 
-// Reads a value written by encodeTally: at least one class, in increasing order, with pages within hits.
-func decodeTally(b []byte) (tally, error) {
-	if len(b) < 2 || b[0] != countVersion {
+// Reads a value written by encodeTally: at least one class, in increasing order, with pages within hits. The compiler
+// inlines it, so a caller that does not keep the tally has it on its stack.
+func decodeTally(encoded []byte) (tally, error) {
+	return appendTally(make(tally, 0, numClasses), encoded)
+}
+
+// Appends to counters, which is empty, the classes of a value written by encodeTally.
+func appendTally(counters tally, encoded []byte) (tally, error) {
+	if len(encoded) < 2 || encoded[0] != countVersion {
 		return nil, errBadValue
 	}
 
-	var t tally
-
-	for rest := b[1:]; len(rest) > 0; {
-		cl := class(rest[0])
-		if cl >= numClasses || len(t) > 0 && cl <= t[len(t)-1].class {
+	for rest := encoded[1:]; len(rest) > 0; {
+		trafficClass := class(rest[0])
+		if trafficClass >= numClasses || len(counters) > 0 && trafficClass <= counters[len(counters)-1].class {
 			return nil, errBadValue
 		}
 
 		rest = rest[1:]
 
-		var f [5]int64
+		var values [5]int64
 
-		for i := range f {
-			v, n := binary.Uvarint(rest)
-			if n <= 0 || v > math.MaxInt64 {
+		for i := range values {
+			value, size := binary.Uvarint(rest)
+			if size <= 0 || value > math.MaxInt64 {
 				return nil, errBadValue
 			}
 
-			f[i] = int64(v)
-			rest = rest[n:]
+			values[i] = int64(value)
+			rest = rest[size:]
 		}
 
-		c := Counts{HitBandwidth: f[0], Hits: f[1], PageBandwidth: f[2], Pages: f[3], Visits: f[4]}
-		if c.Pages > c.Hits || c.PageBandwidth > c.HitBandwidth {
+		counts := Counts{
+			HitBandwidth: values[0], Hits: values[1], PageBandwidth: values[2], Pages: values[3], Visits: values[4],
+		}
+		if counts.Pages > counts.Hits || counts.PageBandwidth > counts.HitBandwidth {
 			return nil, errBadValue
 		}
 
-		t = append(t, classCounts{cl, c})
+		counters = append(counters, classCounts{trafficClass, counts})
 	}
 
-	return t, nil
+	return counters, nil
 }

@@ -42,8 +42,8 @@ type Page struct {
 // the first row, and a limit from 1 to MaxRows, which "" leaves at rows. An offset is capped at math.MaxInt - MaxRows.
 // Rows outside 1 to MaxRows are an error of the caller's.
 func ParsePage(offset, limit string, rows int) (Page, error) {
-	if rows < 1 || rows > MaxRows {
-		return Page{}, fmt.Errorf("query: rows %d, want 1 to %d", rows, MaxRows)
+	if err := checkRows(rows); err != nil {
+		return Page{}, err
 	}
 
 	page := Page{Limit: rows}
@@ -68,4 +68,13 @@ func ParsePage(offset, limit string, rows int) (Page, error) {
 	}
 
 	return page, nil
+}
+
+// Returns an error for a number of rows outside 1 to MaxRows.
+func checkRows(rows int) error {
+	if rows < 1 || rows > MaxRows {
+		return fmt.Errorf("query: rows %d, want 1 to %d", rows, MaxRows)
+	}
+
+	return nil
 }

@@ -20,4 +20,4 @@
 package kvstore
 
 // A yield of Breakdown that keeps nothing.
-func discard(string, []Counts) {}
+func discard(string, string, []Counts) {}
